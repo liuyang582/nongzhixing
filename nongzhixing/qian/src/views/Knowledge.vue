@@ -58,7 +58,7 @@ async function remove(doc:KnowledgeDoc){
   try{
     await ElMessageBox.confirm(`删除“${doc.title}”？删除后不再参与检索，操作保留审计记录。`,'删除知识条目',{type:'warning'})
     await api('/knowledge/docs/'+doc.id,{method:'DELETE'});ElMessage.success('已删除');await loadDocs()
-  }catch(e){if(e instanceof Error)ElMessage.error(e.message)}
+  }catch(e){if(e!=='cancel'&&e!=='close'&&e instanceof Error)ElMessage.error(e.message)}
 }
 async function exportCsv(){
   try{await download('/knowledge/export/csv?q='+encodeURIComponent(manageQuery.value),'知识库档案.csv');ElMessage.success('已导出 CSV')}catch(e){ElMessage.error((e as Error).message)}
@@ -81,7 +81,7 @@ watch(tabs,value=>{if(value==='manage')loadDocs()})
         <el-button type="primary" :loading="loading" @click="search">检索知识库</el-button>
       </div>
       <p class="muted">命中 {{hits.length}} 条。结果按 BM25 相关度排序，点击“查看原文”阅读完整条目。</p>
-      <el-empty v-if="!hits.length&&!loading" description="输入问题或关键词，从 96 条农业知识档案中检索依据"/>
+      <el-empty v-if="!hits.length&&!loading" description="输入问题或关键词，从知识库中检索农技依据"/>
       <article v-for="hit in hits" :key="hit.id" class="knowledge-card">
         <div class="flex between">
           <h3><el-tag size="small">{{hit.doc_id}}</el-tag> {{hit.title}}</h3>
@@ -89,7 +89,7 @@ watch(tabs,value=>{if(value==='manage')loadDocs()})
         </div>
         <div class="tags"><el-tag size="small" type="info">{{domainName(hit.domain_l1)}} / {{hit.domain_l2}}</el-tag><el-tag v-for="item in hit.crop" :key="'c'+item" size="small">{{item}}</el-tag><el-tag v-for="item in hit.region" :key="'r'+item" size="small" type="info">{{item}}</el-tag><el-tag size="small" :type="hit.risk_level==='高'?'danger':hit.risk_level==='中'?'warning':'success'">风险 {{hit.risk_level}}</el-tag><el-tag size="small" type="warning">{{hit.stability}}</el-tag></div>
         <p class="knowledge-snippet">{{hit.snippet}}</p>
-        <p class="muted">来源：{{hit.source||'未标注'}} · 相关度 {{hit.score}}</p>
+        <p class="muted">来源：{{hit.source||'未标注'}} · 相关度 {{hit.score.toFixed(3)}}</p>
       </article>
     </section>
   </el-tab-pane>

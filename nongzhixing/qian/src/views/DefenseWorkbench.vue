@@ -31,7 +31,8 @@ async function load(){await guarded(async()=>{const s=props.section;if(['timelin
 watch(()=>props.section,load,{immediate:true})
 watch(plot,()=>{batchFilter.value=undefined;rule.crop=String(selectedGrowth.value[0]?.data.crop||'')})
 watch(includeDemo,()=>{if(props.section==='market-analysis'&&!marketOptions.value.includes(marketKey.value))marketKey.value=marketOptions.value[0]||''})
-async function addRule(){if(!plot.value||!await ruleForm.value?.validate().catch(()=>false))return;await guarded(async()=>{await post('/environment-rules',{plot_id:plot.value,...rule});rules.value=await api('/environment-rules');ElMessage.success('规则已保存；后续环境记录将自动评估')})}
+function validRange(){for(const m of metrics){const lo=rule[`${m.key}_min`]as number|undefined,hi=rule[`${m.key}_max`]as number|undefined;if(lo!==undefined&&hi!==undefined&&lo>hi){ElMessage.error(`${m.label}的下限不能大于上限`);return false}}return true}
+async function addRule(){if(!plot.value||!await ruleForm.value?.validate().catch(()=>false))return;if(!validRange())return;await guarded(async()=>{await post('/environment-rules',{plot_id:plot.value,...rule});rules.value=await api('/environment-rules');ElMessage.success('规则已保存；后续环境记录将自动评估')})}
 async function toggleRule(r:RecordRow){await guarded(async()=>{await post(`/environment-rules/${r.id}/toggle`,{});rules.value=await api('/environment-rules')})}
 async function addHarvest(){if(!await harvestForm.value?.validate().catch(()=>false))return;await guarded(async()=>{await post('/harvests',harvest);harvests.value=(await api<{items:RecordRow[]}>('/records/harvest?size=200')).items;ElMessage.success('采收已登记')})}
 async function stock(r:RecordRow){await guarded(async()=>{await post(`/harvests/${r.id}/stock`,{});harvests.value=(await api<{items:RecordRow[]}>('/records/harvest?size=200')).items;traces.value=await api('/traces');ElMessage.success('已入库并生成溯源码')})}

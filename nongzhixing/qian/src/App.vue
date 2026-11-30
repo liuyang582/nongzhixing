@@ -31,8 +31,8 @@ const roleNames={farmer:'合作社 / 种植大户',regulator:'乡镇农业监管
 const section=computed(()=>route.path.split('/')[2]||'dashboard'),spec=computed(()=>modules.value.find(m=>m.id===section.value))
 const grouped=computed(()=>{const map=new Map<string,ModuleSpec[]>();for(const m of modules.value){if(!map.has(m.group))map.set(m.group,[]);map.get(m.group)!.push(m)}return [...map.entries()]})
 const emptyMapSpec:ModuleSpec={id:'lands',title:'GIS 地块',group:'辖区监管',fields:[],roles:[],note:''}
-const extraPages:Record<string,{title:string;text:string}>={reports:{title:'经营与农情报表',text:'各业务模块可导出台账；PDF 可通过浏览器打印生成。专业成本分摊、多年对比和预测评测尚未实现，当前看板只统计已有记录。'},backup:{title:'备份与恢复管理',text:'当前提供数据库备份操作说明，不在页面执行高风险恢复。可使用 MySQL 工具备份 nongzhixing；恢复前先备份现有数据。自动备份任务尚未配置。'},notifications:{title:'消息与待办中心',text:'告警模块与农事任务已保存至数据库；独立消息订阅和推送中心待扩展。'},files:{title:'附件管理',text:'上传、下载与访问权限由后端管理，附件按当前经营主体隔离。'}}
-async function bootstrap(){modules.value=await api<ModuleSpec[]>('/modules');health.value=await api('/health')}
+const extraPages:Record<string,{title:string;text:string}>={backup:{title:'备份与恢复管理',text:'当前提供数据库备份操作说明，不在页面执行高风险恢复。可使用 MySQL 工具备份 nongzhixing；恢复前先备份现有数据。自动备份任务尚未配置。'}}
+async function bootstrap(){modules.value=await api<ModuleSpec[]>('/modules');try{health.value=await api('/health')}catch{health.value=undefined}}
 async function login(){if(!await loginForm.value?.validate().catch(()=>false))return;loginBusy.value=true;loginError.value='';try{const r=await post<{token:string;user:User}>('/auth/login',credentials);sessionStorage.setItem('nx-token',r.token);user.value=r.user;credentials.password='';await bootstrap();await router.push('/workspace/dashboard');ElMessage.success('登录成功')}catch(e){loginError.value=(e as Error).message;sessionStorage.removeItem('nx-token');user.value=undefined}finally{loginBusy.value=false}}
 function navigate(id:string){mobileMenu.value=false;router.push('/workspace/'+id)}
 function logout(){sessionStorage.removeItem('nx-token');user.value=undefined;modules.value=[];credentials.password='';router.push('/login')}

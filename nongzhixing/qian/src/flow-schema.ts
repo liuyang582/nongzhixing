@@ -1,5 +1,5 @@
 import type {FormRules} from 'element-plus'
-const required=(label:string)=>({required:true,message:`请填写${label}`,trigger:'blur'})
+const required=(label:string)=>({required:true,message:`请填写${label}`,trigger:'change'})
 export const landRules:FormRules={title:[required('地块名称')],crop:[required('作物')],latitude:[required('纬度')],longitude:[required('经度')]}
 export const growthRules:FormRules={title:[required('批次名称')],crop:[required('作物')],sow_date:[required('播种或定植日期')],stage:[required('实际生长阶段')]}
 export const environmentRules:FormRules={temperature:[required('空气温度')],humidity:[required('空气湿度')],soil:[required('土壤湿度')],source:[required('数据来源')]}
