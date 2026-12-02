@@ -64,6 +64,17 @@ def migrate():
         with engine.begin() as conn:
             # 新增 token_version 列，默认 0，保证旧账号令牌仍可用
             conn.execute(text('ALTER TABLE nx_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'))
+    # 旧数据库补充手机号列；新库由 create_all 直接创建，无需重复执行
+    if 'phone' not in columns:
+        with engine.begin() as conn:
+            # 手机号允许为空，兼容旧账号和管理员账号
+            conn.execute(text('ALTER TABLE nx_users ADD COLUMN phone VARCHAR(20)'))
+    # 读取索引名集合，确保手机号唯一索引只创建一次
+    indexes={i['name'] for i in inspect(engine).get_indexes('nx_users')}
+    if 'ix_nx_users_phone' not in indexes:
+        with engine.begin() as conn:
+            # 唯一索引防止并发注册产生重复手机号；NULL 不受唯一约束限制
+            conn.execute(text('CREATE UNIQUE INDEX ix_nx_users_phone ON nx_users (phone)'))
 
 # 环境阈值规则请求模型：一条规则对应“某地块 × 某作物 × 某生育阶段”的温湿度范围
 class RuleInput(BaseModel):

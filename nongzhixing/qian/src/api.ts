@@ -1,4 +1,4 @@
-export type User = {id:number;username:string;name:string;role:'farmer'|'regulator'|'admin';org:string;district:string;active:boolean}
+export type User = {id:number;username:string;phone:string|null;name:string;role:'farmer'|'regulator'|'admin';org:string;district:string;active:boolean}
 export type FieldSpec = {key:string;label:string;type:'text'|'number'|'select'|'date'|'textarea';required:boolean;options:string[]}
 export type ModuleSpec = {id:string;title:string;group:string;fields:FieldSpec[];roles:string[];note:string}
 export type RecordRow = {id:number;module:string;title:string;status:string;data:Record<string,unknown>;demo:boolean;org:string;version:number;created_at:string;updated_at:string}
@@ -7,7 +7,10 @@ export type Order = {id:number;stock_id:number;customer:string;quantity:number;p
 export type KnowledgeHit = {id:number;doc_id:string;title:string;domain_l1:string;domain_l2:string;crop:string[];region:string[];source:string;stability:string;risk_level:string;score:number;snippet:string}
 export type KnowledgeDoc = {id:number;doc_id:string;title:string;domain_l1:string;domain_l2:string;crop:string[];region:string[];stage:string[];operation:string[];keywords:string[];queries:string[];source:string;stability:string;authority:string;confidence:string;risk_level:string;version:string;corpus:boolean;status:string;content:string}
 export type AIJob = {id:number;kind:string;question:string;status:string;result:{answer:string;crop?:string;model?:string;plot?:string;plot_id?:number;growth_id?:number;photo_id?:number;land?:unknown;records?:RecordRow[];weather?:unknown;citations?:KnowledgeHit[];knowledge?:KnowledgeHit[]};steps:string[];task_id:number|null;created_at:string}
-export const token = () => sessionStorage.getItem('nx-token') || ''
+export const USER_TOKEN_KEY='nx-token',ADMIN_TOKEN_KEY='nx-admin-token'
+// 用户端与后台是两套独立入口：按当前页面路径选择不同会话令牌，互不覆盖
+export const isAdminArea=()=>window.location.pathname==='/admin'||window.location.pathname.startsWith('/admin/')
+export const token = () => sessionStorage.getItem(isAdminArea()?ADMIN_TOKEN_KEY:USER_TOKEN_KEY) || ''
 export async function api<T>(path:string, init:RequestInit={}):Promise<T>{
   const headers=new Headers(init.headers)
   if(token())headers.set('Authorization',`Bearer ${token()}`)
@@ -16,7 +19,12 @@ export async function api<T>(path:string, init:RequestInit={}):Promise<T>{
   try{response=await fetch('/api'+path,{...init,headers})}catch{throw new Error('无法连接后端，请确认 FastAPI 已启动')}
   if(!response.ok){
     const body=await response.json().catch(()=>({detail:'服务暂不可用'}))
-    if(response.status===401 && path!=='/auth/login'){sessionStorage.removeItem('nx-token');window.dispatchEvent(new Event('nx-unauthorized'))}
+    const scope=isAdminArea()?'admin':'user'
+    const isLoginRequest=path==='/auth/login'||path==='/auth/register'||path==='/admin/auth/login'
+    if(response.status===401 && !isLoginRequest){
+      sessionStorage.removeItem(scope==='admin'?ADMIN_TOKEN_KEY:USER_TOKEN_KEY)
+      window.dispatchEvent(new CustomEvent('nx-unauthorized',{detail:{scope}}))
+    }
     throw new Error(typeof body.detail==='string'?body.detail:body.detail?.[0]?.msg||'请求校验失败')
   }
   return response.json() as Promise<T>

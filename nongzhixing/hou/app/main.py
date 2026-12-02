@@ -50,9 +50,11 @@ from pydantic import BaseModel, Field, ConfigDict
 # 导入密码存储适配器：明文存储 + 旧哈希兼容
 from .passwords import password_store
 # 导入 SQLAlchemy 查询、统计、更新函数
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, or_
 # 导入 SQLAlchemy 会话类型
 from sqlalchemy.orm import Session
+# 导入数据库完整性异常：并发注册重复手机号时转换为 409
+from sqlalchemy.exc import IntegrityError
 # 导入 pyproj：WGS84 大地测量面积计算与坐标系转换
 from pyproj import Geod, CRS, Transformer
 # 导入 pyshp：读取 SHP 文件
@@ -100,7 +102,7 @@ def scope(stmt, model, user):
 # 用户信息序列化：隐藏密码、token_version 等敏感字段
 def user_info(u):
     # 返回前端需要的账号资料
-    return {"id": u.id, "username": u.username, "name": u.name, "role": u.role, "org": u.org, "district": u.district, "active": u.active}
+    return {"id": u.id, "username": u.username, "phone": u.phone, "name": u.name, "role": u.role, "org": u.org, "district": u.district, "active": u.active}
 
 # 记录序列化：把 ORM 对象转换成前端可用的 JSON 结构
 def record_info(r):
@@ -133,11 +135,11 @@ def seed(db):
         # 已有数据，不重复写入
         return
     # 创建三个演示账号：经营主体、监管员、管理员，密码统一取 DEMO_PASSWORD
-    users = [User(username="farmer", password=password_store.encode(settings.demo_password), name="青禾合作社", role="farmer", org="青禾合作社", district="示范乡镇"),
+    users = [User(username="farmer", phone="13800000001", password=password_store.encode(settings.demo_password), name="青禾合作社", role="farmer", org="青禾合作社", district="示范乡镇"),
              # 监管员账号：只看辖区数据
-             User(username="regulator", password=password_store.encode(settings.demo_password), name="乡镇监管员", role="regulator", org="乡镇农业服务中心", district="示范乡镇"),
-             # 管理员账号：用户、审计、资料审核
-             User(username="admin", password=password_store.encode(settings.demo_password), name="系统管理员", role="admin", org="平台管理", district="示范乡镇")]
+             User(username="regulator", phone="13800000002", password=password_store.encode(settings.demo_password), name="乡镇监管员", role="regulator", org="乡镇农业服务中心", district="示范乡镇"),
+             # 管理员账号：用户、审计、资料审核；管理员只从 /admin 后台入口登录
+             User(username="admin", phone="13800000003", password=password_store.encode(settings.demo_password), name="系统管理员", role="admin", org="平台管理", district="示范乡镇")]
     # 批量加入会话并 flush，取得自增 ID 供记录关联
     db.add_all(users); db.flush()
     # 示例业务数据：地块、生长、任务、行情、农资、采收
@@ -191,6 +193,8 @@ async def lifespan(app):
         except Exception:
             # 知识库导入失败只记录日志，不阻断业务服务启动
             logger.exception("知识库语料导入失败，服务继续启动")
+        # 演示账号手机号：旧数据库账号补绑，便于在用户端用手机号体验登录
+        demo_phones = {"farmer": "13800000001", "regulator": "13800000002", "admin": "13800000003"}
         # 遍历三个内置演示账号，把历史 Argon2id 哈希迁移为明文
         for existing in db.scalars(select(User).where(User.username.in_(['farmer', 'regulator', 'admin']))).all():
             # 仅当存储值仍是 Argon2id 且密码能被 DEMO_PASSWORD 验证时才迁移
@@ -199,6 +203,10 @@ async def lifespan(app):
                 existing.password = password_store.encode(settings.demo_password)
                 # 记录迁移审计
                 audit(db, existing, '密码存储迁移为明文')
+            # 旧演示账号没有手机号时补绑；若号码已被占用则保持为空
+            demo_phone = demo_phones.get(existing.username)
+            if demo_phone and not existing.phone and not db.scalar(select(User).where(User.phone == demo_phone)):
+                existing.phone = demo_phone
         # 服务重启后，把停留在“分析中”的 AI 任务标记为已中断，避免前端一直转圈
         db.execute(update(AIJob).where(AIJob.status == "分析中").values(status="已中断", result={"answer": "服务重启中断了分析，请重新提交；未执行生产操作。"}))
         # 提交初始化事务
@@ -236,54 +244,114 @@ def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer), db
     # 返回认证通过的用户对象
     return user
 
-# 登录请求体：用户名和密码
+# 登录请求体：用户名（用户端可填手机号）和密码
 class Login(BaseModel):
-    # 用户名：1–64 个字符
+    # 账号：1–64 个字符；用户端注册的账号也可直接填写手机号
     username: str = Field(min_length=1, max_length=64)
     # 密码：1–128 个字符
     password: str = Field(min_length=1, max_length=128)
 
-# 登录接口：成功后签发 8 小时有效的 JWT
-@app.post("/api/auth/login")
-async def login(data: Login, request: Request, db: Session = Depends(get_db)):
-    # 登录限流键：按客户端 IP 计数
-    key = "nx:login:" + (request.client.host if request.client else "local")
-    # Redis 故障不应阻断登录，因此单独捕获
+# 手机号注册请求体：用户端自助注册固定为 farmer 角色
+class Register(BaseModel):
+    # 手机号：中国大陆 11 位手机号
+    phone: str = Field(min_length=11, max_length=11, pattern=r"^1[3-9]\d{9}$")
+    # 密码：至少 8 位
+    password: str = Field(min_length=8, max_length=128)
+    # 姓名 / 主体名称
+    name: str = Field(min_length=1, max_length=64)
+    # 农场 / 合作社名称；留空时使用姓名
+    org: str = Field(default="", max_length=64)
+    # 所属乡镇：用户自助注册默认示范乡镇，后续可由管理员调整
+    district: str = Field(default="示范乡镇", max_length=64)
+
+# 登录限流助手：按 IP 和入口分别计数，用户端与后台互不影响
+async def limit_login(request: Request, prefix: str):
+    key = prefix + ":" + (request.client.host if request.client else "local")
     try:
-        # 自增登录次数
         count = await cache.incr(key)
-        # 第一次登录时设置 60 秒窗口
         if count == 1:
-            # 设置过期时间
             await cache.expire(key, 60)
-        # 每分钟超过 20 次拒绝，防止暴力破解
         if count > 20:
-            # 返回 429
             raise HTTPException(429, "登录尝试过多，请一分钟后重试")
-    # Redis 不可用时跳过限流，保证可用性
     except redis.RedisError:
-        # 忽略限流异常
+        # Redis 不可用时跳过限流，保证可用性
         pass
-    # 按用户名查询用户
-    user = db.scalar(select(User).where(User.username == data.username))
+
+# 签发 JWT：用户端和后台使用同一套校验，但前端使用不同存储键隔离会话
+def issue_token(user: User):
+    return jwt.encode({"sub": str(user.id), "ver": user.token_version, "exp": datetime.now(timezone.utc) + timedelta(hours=8)}, settings.jwt_secret, algorithm="HS256")
+
+# 按手机号或历史用户名查找账号
+def find_account(db: Session, account: str):
+    account = account.strip()
+    return db.scalar(select(User).where(or_(User.phone == account, User.username == account)))
+
+# 校验账号密码并执行历史哈希迁移；返回可用用户或 None
+def verify_account(db: Session, account: str, password: str):
+    user = find_account(db, account)
     # 无论用户是否存在都执行一次密码校验，避免通过响应时间枚举账号
-    valid = password_store.verify(data.password, user.password) if user else password_store.verify(data.password, password_store.encode("dummy-not-a-password"))
-    # 用户不存在、密码错误或账号被禁用时统一返回相同提示
+    valid = password_store.verify(password, user.password) if user else password_store.verify(password, password_store.encode("dummy-not-a-password"))
     if not user or not valid or not user.active:
-        # 返回 401
-        raise HTTPException(401, "账号或密码不正确")
+        return None
     # 历史 Argon2id 哈希在登录成功后迁移为明文
     if user.password.startswith('$argon2id$'):
-        # 写入明文密码
-        user.password = password_store.encode(data.password)
-        # 记录迁移审计
+        user.password = password_store.encode(password)
         audit(db, user, '密码存储迁移为明文')
-    # 签发 JWT：sub 为用户 ID，ver 为令牌版本，exp 为 8 小时后
-    token = jwt.encode({"sub": str(user.id), "ver": user.token_version, "exp": datetime.now(timezone.utc) + timedelta(hours=8)}, settings.jwt_secret, algorithm="HS256")
-    # 记录登录审计并提交
+    return user
+
+# 用户端登录接口：支持手机号或历史账号，成功后签发 8 小时有效的 JWT
+@app.post("/api/auth/login")
+async def login(data: Login, request: Request, db: Session = Depends(get_db)):
+    await limit_login(request, "nx:login")
+    user = verify_account(db, data.username, data.password)
+    if not user:
+        raise HTTPException(401, "手机号 / 账号或密码不正确")
     audit(db, user, "登录成功"); db.commit()
-    # 返回令牌和用户资料
-    return {"token": token, "user": user_info(user)}
+    return {"token": issue_token(user), "user": user_info(user)}
+
+# 用户端手机号注册：自动生成内部用户名并直接返回登录令牌
+@app.post("/api/auth/register")
+async def register(data: Register, request: Request, db: Session = Depends(get_db)):
+    await limit_login(request, "nx:register")
+    if db.scalar(select(User).where(User.phone == data.phone)):
+        raise HTTPException(409, "该手机号已注册，请直接登录")
+    # 内部用户名由手机号生成；极少数冲突时追加序号
+    username = "u" + data.phone
+    serial = 1
+    while db.scalar(select(User).where(User.username == username)):
+        serial += 1
+        username = f"u{data.phone}_{serial}"
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(422, "请填写姓名或主体名称")
+    org = (data.org or "").strip() or name
+    user = User(username=username, phone=data.phone, password=password_store.encode(data.password), name=name, role="farmer", org=org, district=data.district or "示范乡镇")
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        # 并发注册时由唯一索引兜底，返回与重复检查一致的提示
+        db.rollback()
+        raise HTTPException(409, "该手机号已注册，请直接登录")
+    audit(db, user, "手机号注册", {"phone": data.phone, "role": "farmer"}); db.commit()
+    return {"token": issue_token(user), "user": user_info(user)}
+
+# 管理员独立后台登录：只允许 admin 角色，与用户端登录限流和页面互不干扰
+@app.post("/api/admin/auth/login")
+async def admin_login(data: Login, request: Request, db: Session = Depends(get_db)):
+    await limit_login(request, "nx:admin-login")
+    user = verify_account(db, data.username, data.password)
+    if not user or user.role != "admin":
+        raise HTTPException(401, "管理员账号或密码不正确")
+    audit(db, user, "管理后台登录成功"); db.commit()
+    return {"token": issue_token(user), "user": user_info(user)}
+
+# 管理员后台身份校验：普通用户令牌不能进入后台
+@app.get("/api/admin/auth/me")
+def admin_me(user=Depends(current_user)):
+    if user.role != "admin":
+        raise HTTPException(403, "仅管理员可进入后台")
+    return user_info(user)
 
 # 当前用户资料接口
 @app.get("/api/auth/me")
@@ -1129,6 +1197,8 @@ def user_list(user=Depends(current_user), db: Session = Depends(get_db)):
 class UserInput(BaseModel):
     # 登录名：3–64 位，仅字母数字下划线短横线
     username: str = Field(min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    # 手机号：可选，填写后用户可在用户端用手机号登录
+    phone: str | None = Field(default=None, min_length=11, max_length=11, pattern=r"^1[3-9]\d{9}$")
     # 展示名称
     name: str = Field(min_length=1, max_length=64)
     # 初始密码：至少 8 位
@@ -1151,8 +1221,13 @@ def new_user(body: UserInput, user=Depends(current_user), db: Session = Depends(
     if db.scalar(select(User).where(User.username == body.username)):
         # 提示账号已存在
         raise HTTPException(409, "账号已存在")
+    # 手机号重复时同样拒绝，避免后续手机号登录指向多个账号
+    if body.phone and db.scalar(select(User).where(User.phone == body.phone)):
+        raise HTTPException(409, "手机号已存在")
     # 创建用户，密码按项目要求存明文
-    u = User(**{**body.model_dump(), "password": password_store.encode(body.password)})
+    values = body.model_dump()
+    values["phone"] = (values.get("phone") or "").strip() or None
+    u = User(**{**values, "password": password_store.encode(body.password)})
     # 写库、记审计并提交
     db.add(u); db.flush(); audit(db, user, "新增账号", {"id": u.id, "role": u.role}); db.commit(); return user_info(u)
 

@@ -13,6 +13,10 @@ Vue 3 + TypeScript + Element Plus / FastAPI / 本地 MySQL / Redis / LangChain /
 浏览器访问 http://127.0.0.1:5173 ，后端接口文档 http://127.0.0.1:8000/docs 。
 
 初始账号：`farmer`、`regulator`、`admin`。初始化密码由 `DEMO_PASSWORD` 决定，默认 `demo123`；修改环境变量不会重置已建立账号的密码。
+
+登录入口已拆分为两套，互不影响：
+- 用户端：首页或 `/login`，使用手机号（也可用历史账号）登录，并支持手机号注册；演示用户手机号 `13800000001` / `demo123`。
+- 管理后台：`/admin`，管理员独立登录页和独立会话；演示管理员 `admin` / `demo123`。普通用户账号不能进入后台。
 Redis 使用 DB1；数据由后端写入，无需手动创建 Key。
 
 也可分别在两个终端启动：

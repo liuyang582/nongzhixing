@@ -94,8 +94,10 @@ class User(Base):
     __tablename__ = "nx_users"
     # 主键：自增用户 ID
     id: Mapped[int] = mapped_column(primary_key=True)
-    # 登录名：唯一约束，注册时限制为字母、数字、下划线、短横线
+    # 登录名：唯一约束，管理员创建账号或手机号注册时自动生成
     username: Mapped[str] = mapped_column(String(64), unique=True)
+    # 手机号：用户端注册账号与登录使用；旧账号可为空，管理员账号默认不绑定
+    phone: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True, index=True)
     # 密码：按项目要求存明文；历史 Argon2id 哈希在登录成功后自动迁移
     password: Mapped[str] = mapped_column(String(255))
     # 展示名称：如“青禾合作社”“乡镇监管员”
