@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     rag_corpus_path: str = ""
     # 对外访问地址：用于生成溯源二维码；留空时按当前请求的访问地址自动生成
     public_base_url: str = ""
+    # Spug 推送助手短信验证码接口完整地址：包含模板编码，只在后端使用
+    spug_sms_url: str = ""
+    # 短信验证码有效期、重发间隔、每日每 IP 上限和单验证码最大错误次数
+    sms_code_ttl: int = 300
+    sms_resend_seconds: int = 60
+    sms_daily_limit: int = 30
+    sms_max_attempts: int = 5
 
 # 实例化配置对象：应用启动时读取一次 .env，各模块共享同一份配置
 settings = Settings()

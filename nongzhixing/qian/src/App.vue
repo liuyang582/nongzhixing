@@ -36,12 +36,12 @@ const grouped=computed(()=>{const map=new Map<string,ModuleSpec[]>();for(const m
 const emptyMapSpec:ModuleSpec={id:'lands',title:'GIS 地块',group:'辖区监管',fields:[],roles:[],note:''}
 const extraPages:Record<string,{title:string;text:string}>={backup:{title:'备份与恢复管理',text:'当前提供数据库备份操作说明，不在页面执行高风险恢复。可使用 MySQL 工具备份 nongzhixing；恢复前先备份现有数据。自动备份任务尚未配置。'}}
 async function bootstrap(){modules.value=await api<ModuleSpec[]>('/modules');try{health.value=await api('/health')}catch{health.value=undefined}}
-async function authenticated(r:{token:string;user:User}){sessionStorage.setItem('nx-token',r.token);user.value=r.user;try{await bootstrap();await router.push('/workspace/dashboard');ElMessage.success('登录成功')}catch(e){sessionStorage.removeItem('nx-token');user.value=undefined;ElMessage.error((e as Error).message)}}
+async function authenticated(r:{token:string;user:User}){if(r.user.role==='admin'){ElMessage.error('管理员账号请使用独立后台入口 /admin 登录');return}sessionStorage.setItem('nx-token',r.token);user.value=r.user;try{await bootstrap();await router.push('/workspace/dashboard');ElMessage.success('登录成功')}catch(e){sessionStorage.removeItem('nx-token');user.value=undefined;ElMessage.error((e as Error).message)}}
 function navigate(id:string){mobileMenu.value=false;router.push('/workspace/'+id)}
 function logout(){sessionStorage.removeItem('nx-token');user.value=undefined;modules.value=[];router.push('/login')}
 function askCrop(name:string){aiCrop.value=name;navigate('ai')}
 function printPage(){window.print()}
-onMounted(async()=>{if(isAdminRoute.value){initializing.value=false;return}if(route.path.startsWith('/trace/')){initializing.value=false;return}try{if(token()){user.value=await api<User>('/auth/me');await bootstrap();if(!route.path.startsWith('/workspace'))navigate('dashboard')}}catch{logout()}finally{initializing.value=false}})
+onMounted(async()=>{if(isAdminRoute.value){initializing.value=false;return}if(route.path.startsWith('/trace/')){initializing.value=false;return}try{if(token()){const account=await api<User>('/auth/me');if(account.role==='admin'){sessionStorage.removeItem('nx-token');ElMessage.warning('管理员账号请使用独立后台入口 /admin 登录');return}user.value=account;await bootstrap();if(!route.path.startsWith('/workspace'))navigate('dashboard')}}catch{logout()}finally{initializing.value=false}})
 </script>
 <template><AdminPortal v-if="isAdminRoute"/><PublicTrace v-else-if="route.path.startsWith('/trace/')"/><div v-else-if="initializing" class="empty">正在连接农知行…</div>
 <UserLogin v-else-if="!user" @authenticated="authenticated"/>

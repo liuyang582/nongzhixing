@@ -251,10 +251,19 @@ class Login(BaseModel):
     # 密码：1–128 个字符
     password: str = Field(min_length=1, max_length=128)
 
-# 手机号注册请求体：用户端自助注册固定为 farmer 角色
+# 短信验证码发送请求体：注册和重置密码使用不同场景，验证码不能混用
+class SendSms(BaseModel):
+    # 接收手机号
+    phone: str = Field(min_length=11, max_length=11, pattern=r"^1[3-9]\d{9}$")
+    # 使用场景：register=注册，reset=重置密码
+    scene: Literal["register", "reset"]
+
+# 手机号注册请求体：用户端自助注册固定为 farmer 角色，必须携带短信验证码
 class Register(BaseModel):
     # 手机号：中国大陆 11 位手机号
     phone: str = Field(min_length=11, max_length=11, pattern=r"^1[3-9]\d{9}$")
+    # 短信验证码：后端生成并下发，注册时校验
+    sms_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     # 密码：至少 8 位
     password: str = Field(min_length=8, max_length=128)
     # 姓名 / 主体名称
@@ -263,6 +272,15 @@ class Register(BaseModel):
     org: str = Field(default="", max_length=64)
     # 所属乡镇：用户自助注册默认示范乡镇，后续可由管理员调整
     district: str = Field(default="示范乡镇", max_length=64)
+
+# 短信验证码重置密码请求体
+class ResetPassword(BaseModel):
+    # 已绑定的手机号
+    phone: str = Field(min_length=11, max_length=11, pattern=r"^1[3-9]\d{9}$")
+    # 短信验证码
+    sms_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    # 新密码：至少 8 位
+    new_password: str = Field(min_length=8, max_length=128)
 
 # 登录限流助手：按 IP 和入口分别计数，用户端与后台互不影响
 async def limit_login(request: Request, prefix: str):
@@ -281,6 +299,47 @@ async def limit_login(request: Request, prefix: str):
 def issue_token(user: User):
     return jwt.encode({"sub": str(user.id), "ver": user.token_version, "exp": datetime.now(timezone.utc) + timedelta(hours=8)}, settings.jwt_secret, algorithm="HS256")
 
+# 短信验证码缓存键：场景隔离，注册验证码不能用于重置密码
+def sms_key(scene: str, phone: str, kind: str):
+    return f"nx:sms:{kind}:{scene}:{phone}"
+
+# 调用 Spug 推送助手短信验证码接口；模板编码只保存在后端配置中
+async def send_sms_code(phone: str, code: str):
+    if not settings.spug_sms_url:
+        raise HTTPException(503, "短信服务未配置，请联系管理员")
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(settings.spug_sms_url, json={"to": phone, "code": code})
+        payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("Spug 短信发送失败")
+        raise HTTPException(502, "短信发送失败，请稍后重试")
+    if response.status_code >= 400 or payload.get("code") not in (200, "200"):
+        logger.warning("Spug 短信发送被拒绝: status=%s msg=%s", response.status_code, payload.get("msg"))
+        raise HTTPException(502, payload.get("msg") or "短信发送失败，请稍后重试")
+
+# 校验并消费短信验证码：错误次数、有效期和场景均在 Redis 中控制
+async def verify_sms_code(phone: str, scene: str, code: str):
+    code_key = sms_key(scene, phone, "code")
+    attempt_key = sms_key(scene, phone, "attempts")
+    try:
+        stored = await cache.get(code_key)
+        if not stored:
+            raise HTTPException(400, "验证码已过期或未发送，请重新获取")
+        attempts = int(await cache.get(attempt_key) or 0)
+        if attempts >= settings.sms_max_attempts:
+            await cache.delete(code_key); await cache.delete(attempt_key)
+            raise HTTPException(429, "验证码错误次数过多，请重新获取")
+        if not secrets.compare_digest(str(stored), code):
+            count = await cache.incr(attempt_key)
+            if count == 1:
+                await cache.expire(attempt_key, settings.sms_code_ttl)
+            raise HTTPException(400, "验证码不正确")
+        # 验证成功后立即删除，防止同一验证码被重复使用
+        await cache.delete(code_key); await cache.delete(attempt_key)
+    except redis.RedisError:
+        raise HTTPException(503, "验证码服务暂不可用，请稍后重试")
+
 # 按手机号或历史用户名查找账号
 def find_account(db: Session, account: str):
     account = account.strip()
@@ -298,6 +357,46 @@ def verify_account(db: Session, account: str, password: str):
         user.password = password_store.encode(password)
         audit(db, user, '密码存储迁移为明文')
     return user
+
+# 发送短信验证码：注册与重置密码共用，按场景和手机号隔离
+@app.post("/api/auth/sms/send")
+async def send_sms(data: SendSms, request: Request, db: Session = Depends(get_db)):
+    account = db.scalar(select(User).where(User.phone == data.phone))
+    if data.scene == "register" and account:
+        raise HTTPException(409, "该手机号已注册，请直接登录")
+    # 重置密码不暴露手机号是否注册，未注册时返回与成功一致的提示
+    if data.scene == "reset" and not account:
+        return {"ok": True, "message": "如该手机号已注册，验证码将发送到手机", "expires_in": settings.sms_code_ttl, "resend_in": settings.sms_resend_seconds}
+    cooldown_key = sms_key(data.scene, data.phone, "cooldown")
+    ip = request.client.host if request.client else "local"
+    ip_key = f"nx:sms:ip:{ip}:{date.today().isoformat()}"
+    try:
+        if await cache.get(cooldown_key):
+            raise HTTPException(429, "验证码已发送，请稍后再试")
+        count = await cache.incr(ip_key)
+        if count == 1:
+            await cache.expire(ip_key, 86400)
+        if count > settings.sms_daily_limit:
+            raise HTTPException(429, "今日短信发送次数过多，请明天再试")
+        code = f"{secrets.randbelow(1000000):06d}"
+        await cache.set(sms_key(data.scene, data.phone, "code"), code, ex=settings.sms_code_ttl)
+    except redis.RedisError:
+        raise HTTPException(503, "验证码服务暂不可用，请稍后重试")
+    try:
+        await send_sms_code(data.phone, code)
+    except HTTPException:
+        try:
+            await cache.delete(sms_key(data.scene, data.phone, "code"))
+        except redis.RedisError:
+            pass
+        raise
+    try:
+        # 只有平台受理成功后才进入 60 秒重发冷却
+        await cache.set(cooldown_key, "1", ex=settings.sms_resend_seconds)
+    except redis.RedisError:
+        logger.warning("短信已发送但写入重发冷却失败")
+    logger.info("短信验证码已发送: scene=%s phone=%s", data.scene, data.phone[:3] + "****" + data.phone[-4:])
+    return {"ok": True, "message": "验证码已发送", "expires_in": settings.sms_code_ttl, "resend_in": settings.sms_resend_seconds}
 
 # 用户端登录接口：支持手机号或历史账号，成功后签发 8 小时有效的 JWT
 @app.post("/api/auth/login")
@@ -325,6 +424,8 @@ async def register(data: Register, request: Request, db: Session = Depends(get_d
     if not name:
         raise HTTPException(422, "请填写姓名或主体名称")
     org = (data.org or "").strip() or name
+    # 验证码校验放在所有输入检查之后、写库之前，避免无效请求消耗验证码
+    await verify_sms_code(data.phone, "register", data.sms_code)
     user = User(username=username, phone=data.phone, password=password_store.encode(data.password), name=name, role="farmer", org=org, district=data.district or "示范乡镇")
     db.add(user)
     try:
@@ -352,6 +453,22 @@ def admin_me(user=Depends(current_user)):
     if user.role != "admin":
         raise HTTPException(403, "仅管理员可进入后台")
     return user_info(user)
+
+# 用户端通过手机号短信验证码重置密码；成功后旧登录令牌全部失效
+@app.post("/api/auth/reset-password")
+async def reset_password(data: ResetPassword, request: Request, db: Session = Depends(get_db)):
+    await limit_login(request, "nx:reset-password")
+    await verify_sms_code(data.phone, "reset", data.sms_code)
+    user = db.scalar(select(User).where(User.phone == data.phone))
+    if not user or not user.active:
+        raise HTTPException(400, "手机号或验证码不正确")
+    if password_store.verify(data.new_password, user.password):
+        raise HTTPException(422, "新密码不能与原密码相同")
+    user.password = password_store.encode(data.new_password)
+    user.token_version += 1
+    audit(db, user, "短信验证码重置密码")
+    db.commit()
+    return {"ok": True, "message": "密码已重置，请使用新密码登录"}
 
 # 当前用户资料接口
 @app.get("/api/auth/me")

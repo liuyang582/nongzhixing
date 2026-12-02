@@ -26,3 +26,5 @@
 /* 管理员独立后台入口：与用户端使用不同地址和登录页 */
 .admin-login-page{min-height:100vh;display:grid;place-items:center;padding:32px 16px;background:radial-gradient(circle at 18% 18%,#dfeedf 0,transparent 38%),radial-gradient(circle at 88% 82%,#e8efe1 0,transparent 42%),#f4f7f3}.admin-login-card{width:min(440px,100%);padding:36px}.admin-login-card .brand{padding:0;font-size:23px}.admin-login-card .brand small{letter-spacing:1.5px}.admin-login-card .el-form{margin-top:22px}.admin-entry-tag{margin-top:24px}.admin-login-card .demo-box{margin-top:18px}.admin-boot{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--muted)}.admin-boot .brand-mark{background:#e1efe3}
 @media(max-width:760px){.admin-login-page{padding:20px 14px}.admin-login-card{padding:24px 20px}.auth-card h2{margin-top:20px}.admin-login-card .brand{font-size:21px}}
+/* 短信验证码输入与发送按钮 */
+.sms-row{display:flex;gap:8px;width:100%}.sms-row .el-input{flex:1;min-width:0}.sms-row .el-button{flex-shrink:0;min-width:116px}

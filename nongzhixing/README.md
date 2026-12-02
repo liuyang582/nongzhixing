@@ -15,9 +15,19 @@ Vue 3 + TypeScript + Element Plus / FastAPI / 本地 MySQL / Redis / LangChain /
 初始账号：`farmer`、`regulator`、`admin`。初始化密码由 `DEMO_PASSWORD` 决定，默认 `demo123`；修改环境变量不会重置已建立账号的密码。
 
 登录入口已拆分为两套，互不影响：
-- 用户端：首页或 `/login`，使用手机号（也可用历史账号）登录，并支持手机号注册；演示用户手机号 `13800000001` / `demo123`。
+- 用户端：首页或 `/login`，使用手机号（也可用历史账号）登录，并支持手机号 + 短信验证码注册、短信验证码找回密码；演示用户手机号 `13800000001` / `demo123`。
 - 管理后台：`/admin`，管理员独立登录页和独立会话；演示管理员 `admin` / `demo123`。普通用户账号不能进入后台。
 Redis 使用 DB1；数据由后端写入，无需手动创建 Key。
+
+### 短信验证码（Spug 推送助手）
+
+注册和找回密码通过 Spug 推送助手发送短信验证码，接口为 `POST https://push.spug.cc/sms/<模板编码>`，请求体为 `{"to":"手机号","code":"6位验证码"}`。验证码由本后端生成和校验，Spug 只负责发送。
+
+- 在 `hou/.env` 配置 `SPUG_SMS_URL`，值为包含模板编码的完整接口地址；模板编码等同凭证，只放后端，不要提交到公开仓库或前端。
+- `SMS_CODE_TTL` 默认 300 秒，`SMS_RESEND_SECONDS` 默认 60 秒，`SMS_DAILY_LIMIT` 默认每 IP 每日 30 条，`SMS_MAX_ATTEMPTS` 默认单个验证码最多错误 5 次。
+- 未配置 `SPUG_SMS_URL` 时发送接口返回 503，不会在响应中返回验证码。
+- 后端接口：`POST /api/auth/sms/send`、`POST /api/auth/register`、`POST /api/auth/reset-password`。
+- 发送记录和最终送达状态以 Spug 控制台为准；接口返回成功只代表平台受理。
 
 也可分别在两个终端启动：
 

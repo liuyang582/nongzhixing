@@ -22,6 +22,7 @@ class FakeRedis:
     async def ping(self): return True
     async def aclose(self): pass
     async def set(self, key, value, **kwargs): self.values[key] = value; return True
+    async def delete(self, key): return 1 if self.values.pop(key, None) is not None else 0
     async def xadd(self, *args, **kwargs): return "1-0"
 
 @pytest.fixture
