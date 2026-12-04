@@ -5,6 +5,7 @@ from app import main
 from app.core import settings
 
 PHOTO='data:image/png;base64,'+'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR3sAAAAASUVORK5CYII='
+OBS='测试视觉观察：下部叶片发黄，叶脉仍绿，未见明显虫体。'
 
 def prepare(c,h,name='流程地块'):
     land=c.post('/api/records/lands',headers=h,json={'title':name,'data':{'crop':'番茄','latitude':30.27,'longitude':120.15}}).json()
@@ -19,10 +20,14 @@ def enable(monkeypatch,captured,fail_weather=False):
     async def weather(**kwargs):
         if fail_weather: raise HTTPException(502,'测试天气服务不可用')
         return {'source':'测试天气','latitude':kwargs['latitude'],'longitude':kwargs['longitude'],'current':{'temperature_2m':25},'cached':False}
+    async def observe(image,question,crop):
+        assert image==PHOTO
+        return OBS
     async def model(state):
         captured.append(state)
         return {'answer':'测试模型：先现场巡检并记录叶片范围。','review':'待人工确认','steps':['读取地块','查看照片','等待人工确认']}
     monkeypatch.setattr(main,'weather',weather)
+    monkeypatch.setattr(main,'vision_observe',observe)
     monkeypatch.setattr(main.workflow,'ainvoke',model)
 
 def analyze(c,h,land,growth):
@@ -34,6 +39,7 @@ def test_complete_plot_flow(client,monkeypatch):
     job=r.json();assert job['status']=='待确认' and job['result']['photo_id']
     assert {r['id'] for r in job['result']['records']}=={growth['id'],env['id']}
     assert captured[0]['crop']=='番茄' and captured[0]['image']==PHOTO
+    assert captured[0]['observation']==OBS and job['result']['observation']==OBS
     assert job['result']['weather']['latitude']==30.27
     other=another_farmer(client)
     assert client.get(f"/api/plots/{land['id']}/flow",headers=other).status_code==404
@@ -67,3 +73,20 @@ def test_weather_failure_preserved_and_invalid_image(client,monkeypatch):
     r=analyze(client,h,land,g);assert r.status_code==200
     assert r.json()['result']['weather']['unavailable'] is True
     assert client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'检查叶片','plot_id':land['id'],'growth_id':g['id'],'image':'data:image/png;base64,aGVsbG8='}).status_code==422
+
+def test_photo_diagnosis_without_plot(client,monkeypatch):
+    # AI 助手页的照片诊断可以不关联地块：先视觉观察，再用观察结果检索知识库
+    h=login(client);captured=[];enable(monkeypatch,captured)
+    r=client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'叶片发黄是什么原因？','crop':'番茄','image':PHOTO})
+    assert r.status_code==200
+    job=r.json()
+    assert job['result']['observation']==OBS
+    assert captured[0]['observation']==OBS and captured[0]['image']==PHOTO
+    assert client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'没有照片'}).status_code==422
+
+def test_diagnosis_review_requires_bound_plot():
+    # 未关联地块的照片诊断只作参考；关联地块后才进入人工确认
+    from app.ai import needs_review
+    assert needs_review({'kind':'diagnosis','context':[]})=='done'
+    assert needs_review({'kind':'diagnosis','context':[{'selected_land':{'id':1}}]})=='review'
+    assert needs_review({'kind':'chat','context':[]})=='done'

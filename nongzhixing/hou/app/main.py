@@ -65,8 +65,8 @@ import httpx
 from .core import settings, Base, engine, SessionLocal, get_db, User, Record, Stock, Order, Audit, AIJob, Attachment, KnowledgeDoc, runtime
 # 导入业务模块目录与作物分组
 from .catalog import MODULES, CROP_GROUPS
-# 导入 LangGraph 编译后的 AI 工作流
-from .ai import workflow
+# 导入 LangGraph 编译后的 AI 工作流与视觉观察助手
+from .ai import workflow, vision_observe
 # 导入高德地图路由安装函数，并别名为 install_amap
 from .amap import install as install_amap
 # 导入知识库：语料导入、BM25 检索与专用接口安装函数
@@ -211,8 +211,20 @@ async def lifespan(app):
         db.execute(update(AIJob).where(AIJob.status == "分析中").values(status="已中断", result={"answer": "服务重启中断了分析，请重新提交；未执行生产操作。"}))
         # 提交初始化事务
         db.commit()
+    # 启动传感器离线巡检：每 60 秒检查一次，超时设备自动生成告警
+    from .iot import offline_watch
+    # 后台任务在事件循环中运行，不阻塞请求
+    watcher = asyncio.create_task(offline_watch())
     # 应用运行期间把控制权交给 FastAPI
     yield
+    # 关闭时先取消巡检任务，避免退出阶段继续写库
+    watcher.cancel()
+    try:
+        # 等待任务响应取消
+        await watcher
+    except asyncio.CancelledError:
+        # 正常取消，无需处理
+        pass
     # 应用关闭时释放 Redis 连接池
     await cache.aclose()
 
@@ -1095,10 +1107,10 @@ async def analyze(body: AIInput, user=Depends(current_user), db: Session = Depen
     land = get_plot(body.plot_id, user, db) if body.plot_id else None
     # 若指定生长记录，校验它属于该地块
     growth = get_growth(body.growth_id, land, user, db) if body.growth_id else None
-    # 照片诊断必须同时具备照片、地块和生长记录
-    if body.kind == "diagnosis" and (not body.image or not land or not growth):
-        # 返回缺少条件的提示
-        raise HTTPException(422, "照片分析需要关联地块、生长记录并上传照片")
+    # 照片诊断必须上传照片；地块和生长记录可选，用于补充田间上下文和生成巡检任务
+    if body.kind == "diagnosis" and not body.image:
+        # 返回缺少照片的提示
+        raise HTTPException(422, "照片诊断必须上传作物照片")
     # 种植管理类分析只对经营主体开放
     if land and user.role != "farmer":
         # 其他角色拒绝
@@ -1175,10 +1187,6 @@ async def analyze(body: AIInput, user=Depends(current_user), db: Session = Depen
         snapshot["land"] = {"id": land.id, "title": land.title, "demo": land.demo, "data": {k:v for k,v in land.data.items() if k not in {"contract", "attachments", "geometry"}}}
     # 记录上下文快照
     snapshot["records"] = [record_info(r) for r in context]
-    # 检索内部知识库：问题与作物作为查询，取前 5 条作为可引用依据
-    knowledge = rag_search(db, f"{body.question} {snapshot['crop']}", snapshot["crop"], "", "", 5)
-    # 检索结果先写入快照，模型失败时也能看到本次依据
-    snapshot["knowledge"] = knowledge
     # 有图片时保存为附件，供人工确认任务引用
     if body.image:
         # 根据 data URL 选择扩展名
@@ -1201,24 +1209,42 @@ async def analyze(body: AIInput, user=Depends(current_user), db: Session = Depen
     job = AIJob(org=user.org, district=user.district, creator_id=user.id, kind=body.kind, question=body.question, result=snapshot, steps=["读取授权数据"])
     # 写库提交，保证即使模型调用失败也有任务记录
     db.add(job); db.commit()
-    # 调用 LangGraph 工作流
+    # 照片诊断与 LangGraph 工作流：先观察图片，再检索知识库，最后生成诊断
     try:
-        # 传入请求、作物与上下文；有地块时追加地块与天气摘要
-        state = await workflow.ainvoke({**body.model_dump(), "crop": snapshot["crop"], "knowledge": knowledge, "context": [{"module": r.module, "title": r.title, "data": r.data, "demo": r.demo} for r in context] + ([{"selected_land": snapshot["land"], "weather": snapshot["weather"]}] if land else [])})
+        # 视觉观察结果：仅照片诊断使用，作为检索线索并传给最终诊断
+        observation = ""
+        if body.kind == "diagnosis":
+            # 只让视觉模型记录可见现象，不做诊断，避免先入为主
+            observation = await vision_observe(body.image, body.question, snapshot["crop"])
+            # 写入快照，前端可展示本次照片的观察记录
+            snapshot["observation"] = observation
+        # 检索内部知识库：诊断时把视觉观察并入查询，提升症状相关条目召回
+        query = " ".join(part for part in (body.question, snapshot["crop"], observation) if part)
+        knowledge = rag_search(db, query, snapshot["crop"], "", "", 6 if observation else 5)
+        # 检索结果写入快照，模型失败时也能看到本次依据
+        snapshot["knowledge"] = knowledge
+        # 传入请求、作物、视觉观察与上下文；有地块时追加地块与天气摘要
+        state = await workflow.ainvoke({**body.model_dump(), "crop": snapshot["crop"], "observation": observation, "knowledge": knowledge, "context": [{"module": r.module, "title": r.title, "data": r.data, "demo": r.demo} for r in context] + ([{"selected_land": snapshot["land"], "weather": snapshot["weather"]}] if land else [])})
         # 需要人工确认的分析标记为“待确认”，其余标记“已完成”
         job.status = "待确认" if state["review"] == "待人工确认" else "已完成"
+        # 实际使用的模型：照片诊断走视觉模型，其余走通用模型
+        model_name = (settings.qwen_vision_model or settings.qwen_model) if body.kind == "diagnosis" else settings.qwen_model
         # 保存回答、模型名、业务记录 ID 与知识库引用；sources 保持原含义不破坏前端
-        job.result = {**snapshot, "answer": state["answer"], "model": settings.qwen_model, "sources": [r.id for r in context], "citations": knowledge}
+        job.result = {**snapshot, "answer": state["answer"], "model": model_name, "sources": [r.id for r in context], "citations": knowledge}
         # 保存工作流步骤
         job.steps = state["steps"]
         # 记录分析完成审计并提交
         audit(db, user, "AI 分析完成", {"job_id": job.id, "kind": body.kind}); db.commit()
     # 模型调用失败：保存失败结果并返回 502，绝不伪造答案
     except Exception:
+        # 记录完整异常，便于排查视觉模型权限、图片格式或额度问题
+        logger.exception("AI 分析失败：kind=%s job=%s", body.kind, job.id)
+        # 照片诊断给出更明确的排查方向
+        reason = "照片诊断模型调用失败：请检查 QWEN_VISION_MODEL 是否支持图片、账号额度与网络；未执行任何生产操作。" if body.kind == "diagnosis" else "模型调用失败，请检查接口、模型权限、额度和网络；未执行任何生产操作。"
         # 任务标记失败并写明原因
-        job.status = "失败"; job.result = {**snapshot, "answer": "模型调用失败，请检查接口、模型权限、额度和网络；未执行任何生产操作。"}; db.commit()
+        job.status = "失败"; job.result = {**snapshot, "answer": reason}; db.commit()
         # 向上返回 502
-        raise HTTPException(502, job.result["answer"])
+        raise HTTPException(502, reason)
     # 返回任务信息
     return job_info(job)
 
@@ -1609,3 +1635,7 @@ install_features(app, globals())
 install_amap(app, current_user, lambda: cache)
 # 安装内部 RAG 知识库的浏览、检索与管理员维护接口
 install_rag(app, globals())
+# 安装硬件接入层：设备登记、令牌轮换与传感器数据上报接口
+from .iot import install as install_iot
+# 传入 app 和全局命名空间，复用校验、审计、告警与 Redis 事件
+install_iot(app, globals())

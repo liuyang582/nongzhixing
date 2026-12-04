@@ -36,8 +36,10 @@ class Settings(BaseSettings):
     seed_demo: bool = True
     # 千问模型接口地址：使用 OpenAI 兼容协议
     qwen_base_url: str = "https://maas.qianwenaiapi.com/compatible-mode/v1"
-    # 千问模型名称：多模态模型，用于照片初筛与文本问答
+    # 千问模型名称：文本问答与通用分析使用
     qwen_model: str = "qwen3.5-omni-plus"
+    # 照片视觉模型：必须支持图片输入；留空时回退到 qwen_model
+    qwen_vision_model: str = ""
     # 千问 API Key：为空时 AI 分析接口会返回 503，不会伪造结果
     qwen_api_key: str = ""
     # 天气服务 Key：当前使用免 Key 的 Open-Meteo，保留该字段兼容旧配置
@@ -61,6 +63,10 @@ class Settings(BaseSettings):
     sms_resend_seconds: int = 60
     sms_daily_limit: int = 30
     sms_max_attempts: int = 5
+    # 传感器最小上报间隔（秒）：同一设备请求过于频繁时直接拒绝，防止刷库
+    iot_min_interval_seconds: int = 1
+    # 离线判定最短窗口（秒）：设备超过 max(采集周期×3, 该值) 未上报即视为离线
+    iot_offline_seconds: int = 300
 
 # 实例化配置对象：应用启动时读取一次 .env，各模块共享同一份配置
 settings = Settings()
@@ -325,6 +331,35 @@ class Trace(Base):
     # 公开快照：生成时冻结生产摘要，后续台账修改不影响已公开内容
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     # 生成时间
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+# 物联网设备表：传感器网关/DTU 的接入档案，与业务台账分开保存密钥与在线状态
+class Device(Base):
+    # 表名：nx_devices
+    __tablename__ = "nx_devices"
+    # 主键：自增设备 ID
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # 设备编号：现场标识，唯一；令牌只显示一次，数据库只存哈希
+    device_no: Mapped[str] = mapped_column(String(64), unique=True)
+    # 设备类型：温湿度传感器 / 土壤传感器 / 虫情灯 / 摄像头
+    kind: Mapped[str] = mapped_column(String(32), default="温湿度传感器")
+    # 绑定地块 ID：数据写入环境监测时归属该地块
+    plot_id: Mapped[int] = mapped_column(Integer)
+    # 所属经营主体用户 ID：决定 org / district 与告警归属
+    owner_id: Mapped[int] = mapped_column(ForeignKey("nx_users.id"))
+    # 所属组织与乡镇：从 owner 复制，便于数据隔离查询
+    org: Mapped[str] = mapped_column(String(64), index=True)
+    district: Mapped[str] = mapped_column(String(64))
+    # 设备令牌哈希：SHA-256，明文令牌只在登记/轮换时返回一次
+    token_hash: Mapped[str] = mapped_column(String(64), index=True)
+    # 采集周期（秒）：用于计算离线判定窗口
+    frequency: Mapped[int] = mapped_column(Integer, default=60)
+    # 启用状态：停用后接入接口一律拒绝
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 最近上报时间与最近一次设备时间戳（秒）：用于在线判断与幂等去重
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 登记时间
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 # FastAPI 数据库依赖：每个 HTTP 请求获取一个独立会话

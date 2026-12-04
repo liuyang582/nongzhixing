@@ -34,7 +34,7 @@ module("growth", "生长周期", "资源与种植", [field("crop", "作物", req
 # 农事任务模块：任务类型、执行人、计划日期、实际投入与执行结果
 module("tasks", "农事任务", "田间管护", [field("crop", "作物"), field("plot", "地块 / 温室"), field("type", "任务类型", "select", True, ["巡检", "灌溉检查", "施肥", "植保", "除草", "采收", "其他"]), field("assignee", "执行人"), field("date", "计划日期", "date"), field("amount", "实际投入量", "number"), field("unit", "投入单位"), field("note", "执行结果 / 依据", "textarea")])
 # 环境监测模块：温度、湿度、土壤湿度与数据来源；新增记录会触发阈值预警引擎
-module("environment", "环境监测", "田间管护", [field("plot", "地块 / 温室", required=True), field("temperature", "空气温度（℃）", "number", True), field("humidity", "空气湿度（%）", "number", True), field("soil", "土壤湿度（%）", "number", True), field("source", "数据来源", "select", True, ["模拟器", "传感器", "人工记录"]), field("note", "设备说明", "textarea")])
+module("environment", "环境监测", "田间管护", [field("plot", "地块 / 温室", required=True), field("temperature", "空气温度（℃）", "number", True), field("humidity", "空气湿度（%）", "number", True), field("soil", "土壤湿度（%）", "number", True), field("source", "数据来源", "select", True, ["模拟器", "传感器", "人工记录"]), field("device", "设备编号"), field("note", "设备说明", "textarea")])
 # 告警中心模块：记录环境异常、设备离线、库存提醒等事件及人工处理结果
 module("alerts", "告警中心", "田间管护", [field("plot", "对象"), field("type", "告警类型", "select", True, ["环境异常", "设备离线", "库存提醒", "人工上报"]), field("level", "等级", "select", True, ["提示", "关注", "紧急"]), field("note", "事件及处理记录", "textarea", True)])
 # 温室与设备模块：登记温室面积、种植作物、设备编号和采集周期

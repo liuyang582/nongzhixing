@@ -28,3 +28,37 @@
 @media(max-width:760px){.admin-login-page{padding:20px 14px}.admin-login-card{padding:24px 20px}.auth-card h2{margin-top:20px}.admin-login-card .brand{font-size:21px}}
 /* 短信验证码输入与发送按钮 */
 .sms-row{display:flex;gap:8px;width:100%}.sms-row .el-input{flex:1;min-width:0}.sms-row .el-button{flex-shrink:0;min-width:116px}
+
+/* 农业主题：统一工作台、数据卡片和登录页的自然色彩与层次。 */
+:root{
+ --green:#34734a;--ink:#293d2d;--muted:#7c8878;--el-color-primary:#34734a;--el-color-success:#4c8d54;
+ --field:#eef3e8;--soil:#9a704a;--line:#e5eadc;--paper:#fffefa;
+ color:var(--ink);background:#f5f6ef;
+}
+body{background:radial-gradient(ellipse at 80% 0%,#e7eedb 0,transparent 34%),#f5f6ef;color:var(--ink)}
+.app-shell{background:transparent}
+.sidebar{background:linear-gradient(180deg,#fbfcf7 0%,#f4f6ec 100%);border-right-color:#e1e7d8}
+.brand{color:#315f3b}.brand-mark{background:#e8efdc;color:#44784b;border-radius:14px 14px 14px 5px}
+.sidebar .el-menu{background:transparent}.sidebar .el-menu-item,.sidebar .el-sub-menu__title{border-radius:9px;color:#52624f}
+.sidebar .el-menu-item:hover,.sidebar .el-sub-menu__title:hover{background:#edf2e5;color:#315f3b}
+.sidebar .el-menu-item.is-active{background:#e6efdc;color:#315f3b;box-shadow:inset 3px 0 #6e9a55}
+.sidebar-note{border-color:#e3e8da}
+.topbar{background:rgba(255,254,250,.94);border-bottom-color:#e5eadc;backdrop-filter:blur(12px)}
+.topbar-title{color:#334a35}.main{max-width:1680px}
+.page-title h1{color:#304a33;letter-spacing:-.45px}.page-title p{color:#798574}
+.panel,.metric{background:var(--paper);border-color:var(--line);box-shadow:0 5px 18px rgba(54,75,43,.035)}
+.panel{border-radius:15px}.metric{border-radius:13px;position:relative;overflow:hidden}
+.metric:before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:linear-gradient(#8aaa61,#c7aa69);opacity:.85}
+.metric-label{color:#778474}.metric-value{color:#34583b}.metric-note{color:#899183}
+.timeline-note{background:linear-gradient(135deg,#f0f4e9,#f8f6ed);border:1px solid #e9eddf}
+.crop-item{background:linear-gradient(145deg,#f6f8ef,#edf3e6);border-color:#e3e9d8}.crop-item:hover{background:#edf4e4;box-shadow:0 5px 14px #34583b12}
+.el-button--primary{--el-button-bg-color:#3d784b;--el-button-border-color:#3d784b;--el-button-hover-bg-color:#326640;--el-button-hover-border-color:#326640}
+.el-button:not(.el-button--primary){--el-button-hover-text-color:#376d43;--el-button-hover-border-color:#9bb68a;--el-button-hover-bg-color:#f3f6ed}
+.el-tag--success{--el-tag-bg-color:#edf4e7;--el-tag-border-color:#d8e6cc;--el-tag-text-color:#477447}
+.el-table{--el-table-header-bg-color:#f1f4e9;--el-table-row-hover-bg-color:#f5f7ef;--el-table-border-color:#e8ecdf;--el-table-header-text-color:#61705d}
+.login-page{position:relative}.login-page:before{content:"";position:fixed;z-index:-1;inset:0;background:radial-gradient(ellipse at 12% 88%,#e7ecd9 0,transparent 36%),radial-gradient(ellipse at 82% 12%,#e8efe0 0,transparent 32%),linear-gradient(145deg,#fafbf5,#f0f3e9)}
+.login-story .brand{color:#315f3b}.login-story .brand-mark{background:#e3edda;color:#4b8150}.login-story h1{color:#304c34}.login-card{background:rgba(255,254,250,.96);border-color:#e5eadc;box-shadow:0 22px 70px rgba(49,77,44,.10)}
+.demo-box{background:#f1f4e9;border:1px solid #e8ecdf}
+.admin-login-page{background:radial-gradient(circle at 18% 18%,#e4edd9 0,transparent 38%),radial-gradient(circle at 88% 82%,#eee8d8 0,transparent 42%),#f5f6ef}
+.mobile-nav{background:rgba(255,254,250,.97);border-color:#e2e8d9;backdrop-filter:blur(12px)}.mobile-nav button.active{color:#356d43;background:#edf3e5}
+@media(prefers-reduced-motion:no-preference){.panel,.metric,.crop-item{transition:box-shadow .18s ease,border-color .18s ease,transform .18s ease}.metric:hover{transform:translateY(-2px);box-shadow:0 9px 24px rgba(54,75,43,.08)}}

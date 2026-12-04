@@ -2,7 +2,7 @@
 import {ref,reactive,computed,onMounted,onBeforeUnmount,watch} from 'vue'
 import {useRouter,useRoute} from 'vue-router'
 import {ElMessage,type FormInstance} from 'element-plus'
-import {Crop,DataAnalysis,UserFilled,Document,Collection,Setting,SwitchButton,Menu,Close,FolderOpened} from '@element-plus/icons-vue'
+import {Crop,DataAnalysis,UserFilled,Document,Collection,Setting,SwitchButton,Menu,Close,FolderOpened,Connection} from '@element-plus/icons-vue'
 import {api,post,ADMIN_TOKEN_KEY,type User,type ModuleSpec} from '../api'
 import Dashboard from './Dashboard.vue'
 import Admin from './Admin.vue'
@@ -10,6 +10,7 @@ import Knowledge from './Knowledge.vue'
 import Records from './Records.vue'
 import Weather from './Weather.vue'
 import FilesPage from './Files.vue'
+import Devices from './Devices.vue'
 const router=useRouter(),route=useRoute()
 const user=ref<User>(),modules=ref<ModuleSpec[]>([]),initializing=ref(true),loginBusy=ref(false),error=ref(''),loginForm=ref<FormInstance>(),mobileMenu=ref(false)
 const login=reactive({account:'',password:''})
@@ -80,6 +81,7 @@ onBeforeUnmount(()=>{window.removeEventListener('keydown',closeMenu);window.remo
       <el-menu-item index="users"><el-icon><UserFilled/></el-icon><span>用户与权限</span></el-menu-item>
       <el-menu-item index="audit"><el-icon><Document/></el-icon><span>操作日志审计</span></el-menu-item>
       <el-menu-item index="knowledge"><el-icon><Collection/></el-icon><span>知识库管理</span></el-menu-item>
+      <el-menu-item index="iot-devices"><el-icon><Connection/></el-icon><span>传感器接入</span></el-menu-item>
       <el-sub-menu v-for="[group,items] in grouped" :key="group" :index="group">
         <template #title><el-icon><Setting/></el-icon><span>{{group}}</span></template>
         <el-menu-item v-for="m in items" :key="m.id" :index="m.id">{{m.title}}</el-menu-item>
@@ -99,6 +101,7 @@ onBeforeUnmount(()=>{window.removeEventListener('keydown',closeMenu);window.remo
       <Dashboard v-if="section==='dashboard'" :user="user" :modules="modules" @navigate="navigate"/>
       <Admin v-else-if="['users','audit'].includes(section)" :section="section"/>
       <Knowledge v-else-if="section==='knowledge'" :user="user"/>
+      <Devices v-else-if="section==='iot-devices'"/>
       <Records v-else-if="spec" :key="spec.id" :spec="spec"/>
       <Weather v-else-if="section==='weather'"/>
       <FilesPage v-else-if="section==='files'"/>
