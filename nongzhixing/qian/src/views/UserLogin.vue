@@ -123,6 +123,7 @@ onBeforeUnmount(clearCountdown)
       <button type="button" class="auth-link" @click="switchTab('login')">返回登录</button>
     </el-form>
     <div class="demo-box">体验账号：<strong>13800000001</strong> / <strong>demo123</strong><br/>管理员账号请使用独立后台入口登录。</div>
+    <a class="auth-link" href="/expert">农业专家登录</a>
   </section>
 </div>
 </template>

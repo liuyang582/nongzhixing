@@ -234,7 +234,7 @@ app = FastAPI(title="农知行 API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 
 # 当前用户依赖：解析并校验 JWT，返回数据库中的用户对象
-def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)):
+def authenticated_user(credentials: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)):
     # 没有 Authorization 头时返回 401
     if not credentials:
         # 提示先登录
@@ -254,6 +254,16 @@ def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer), db
         # 返回账号不可用
         raise HTTPException(401, "账号不可用")
     # 返回认证通过的用户对象
+    return user
+
+def current_user(user=Depends(authenticated_user)):
+    if user.role == "expert":
+        raise HTTPException(403, "农业专家请使用独立审核工作台")
+    return user
+
+def current_expert(user=Depends(authenticated_user)):
+    if user.role != "expert":
+        raise HTTPException(403, "仅农业专家可访问审核工作台")
     return user
 
 # 登录请求体：用户名（用户端可填手机号）和密码
@@ -417,6 +427,8 @@ async def login(data: Login, request: Request, db: Session = Depends(get_db)):
     user = verify_account(db, data.username, data.password)
     if not user:
         raise HTTPException(401, "手机号 / 账号或密码不正确")
+    if user.role == "expert":
+        raise HTTPException(403, "农业专家请从 /expert 登录")
     audit(db, user, "登录成功"); db.commit()
     return {"token": issue_token(user), "user": user_info(user)}
 
@@ -1225,8 +1237,8 @@ async def analyze(body: AIInput, user=Depends(current_user), db: Session = Depen
         snapshot["knowledge"] = knowledge
         # 传入请求、作物、视觉观察与上下文；有地块时追加地块与天气摘要
         state = await workflow.ainvoke({**body.model_dump(), "crop": snapshot["crop"], "observation": observation, "knowledge": knowledge, "context": [{"module": r.module, "title": r.title, "data": r.data, "demo": r.demo} for r in context] + ([{"selected_land": snapshot["land"], "weather": snapshot["weather"]}] if land else [])})
-        # 需要人工确认的分析标记为“待确认”，其余标记“已完成”
-        job.status = "待确认" if state["review"] == "待人工确认" else "已完成"
+        # 需要人工确认的分析进入专家队列，普通问答直接返回。
+        job.status = "待专家确认" if state["review"] == "待人工确认" else "已完成"
         # 实际使用的模型：照片诊断走视觉模型，其余走通用模型
         model_name = (settings.qwen_vision_model or settings.qwen_model) if body.kind == "diagnosis" else settings.qwen_model
         # 保存回答、模型名、业务记录 ID 与知识库引用；sources 保持原含义不破坏前端
@@ -1248,16 +1260,96 @@ async def analyze(body: AIInput, user=Depends(current_user), db: Session = Depen
     # 返回任务信息
     return job_info(job)
 
-# AI 任务序列化：隐藏组织等内部字段
-def job_info(j):
-    # 返回前端需要的任务 ID、类型、问题、状态、结果、步骤、关联任务与时间
-    return {"id": j.id, "kind": j.kind, "question": j.question, "status": j.status, "result": j.result, "steps": j.steps, "task_id": j.task_id, "created_at": j.created_at.isoformat()}
+PENDING_EXPERT_REVIEW = ("待专家确认", "待确认")
+
+def visible_ai_jobs(stmt, user):
+    # 普通问答沿用原有范围，分析与专家意见回传到提交人的账号。
+    stmt = scope(stmt, AIJob, user)
+    if user.role != "admin":
+        stmt = stmt.where(or_(AIJob.kind == "chat", AIJob.creator_id == user.id))
+    return stmt
+
+def job_info(job, *, expert=False):
+    status = "待专家确认" if job.status in PENDING_EXPERT_REVIEW else job.status
+    result = job.result
+    if not expert and status in ("待专家确认", "专家已驳回"):
+        # 保留用户自己的提交信息，审核通过前不发出 AI 草稿。
+        result = {key: value for key, value in result.items() if key in
+                  {"crop", "plot", "plot_id", "growth_id", "photo_id", "expert_review"}}
+    return {"id": job.id, "kind": job.kind, "question": job.question, "status": status,
+            "result": result, "steps": job.steps, "task_id": job.task_id,
+            "created_at": job.created_at.isoformat()}
 
 # AI 任务列表接口
 @app.get("/api/ai/jobs")
 def jobs(user=Depends(current_user), db: Session = Depends(get_db)):
-    # 按数据范围取最近 50 条任务并序列化
-    return [job_info(j) for j in db.scalars(scope(select(AIJob).order_by(AIJob.id.desc()).limit(50), AIJob, user)).all()]
+    rows = db.scalars(visible_ai_jobs(select(AIJob), user).order_by(AIJob.id.desc()).limit(50))
+    return [job_info(job) for job in rows]
+
+@app.get("/api/ai/jobs/{job_id}")
+def ai_job(job_id: int, user=Depends(current_user), db: Session = Depends(get_db)):
+    job = db.scalar(visible_ai_jobs(select(AIJob).where(AIJob.id == job_id), user))
+    if not job:
+        raise HTTPException(404, "分析记录不存在")
+    return job_info(job)
+
+@app.post("/api/expert/auth/login")
+async def expert_login(data: Login, request: Request, db: Session = Depends(get_db)):
+    await limit_login(request, "nx:expert-login")
+    user = verify_account(db, data.username, data.password)
+    if not user or user.role != "expert":
+        raise HTTPException(401, "农业专家账号或密码不正确")
+    audit(db, user, "农业专家登录成功")
+    db.commit()
+    return {"token": issue_token(user), "user": user_info(user)}
+
+@app.get("/api/expert/auth/me")
+def expert_me(user=Depends(current_expert)):
+    return user_info(user)
+
+@app.get("/api/expert/reviews")
+def expert_reviews(user=Depends(current_expert), db: Session = Depends(get_db)):
+    rows = db.scalars(select(AIJob).where(
+        AIJob.district == user.district, AIJob.status.in_(PENDING_EXPERT_REVIEW)
+    ).order_by(AIJob.id).limit(100))
+    return [{**job_info(job, expert=True), "org": job.org} for job in rows]
+
+@app.get("/api/expert/reviews/{job_id}/photo")
+def expert_photo(job_id: int, user=Depends(current_expert), db: Session = Depends(get_db)):
+    job = db.scalar(select(AIJob).where(
+        AIJob.id == job_id, AIJob.district == user.district, AIJob.status.in_(PENDING_EXPERT_REVIEW)
+    ))
+    photo = db.get(Attachment, job.result["photo_id"]) if job and job.result.get("photo_id") else None
+    if not photo or photo.org != job.org or not (runtime / "uploads" / photo.path).is_file():
+        raise HTTPException(404, "分析照片不存在")
+    return FileResponse(runtime / "uploads" / photo.path, filename=photo.name)
+
+class ExpertReviewInput(BaseModel):
+    decision: Literal["approve", "reject"]
+    comment: str = Field(min_length=2, max_length=6000)
+
+@app.post("/api/expert/reviews/{job_id}")
+def expert_review(job_id: int, body: ExpertReviewInput, user=Depends(current_expert), db: Session = Depends(get_db)):
+    comment = body.comment.strip()
+    if len(comment) < 2:
+        raise HTTPException(422, "请填写至少两个字符的审核意见")
+    job = db.scalar(select(AIJob).where(AIJob.id == job_id, AIJob.district == user.district).with_for_update())
+    if not job:
+        raise HTTPException(404, "分析记录不存在")
+    approved = body.decision == "approve"
+    claim = db.execute(update(AIJob).where(
+        AIJob.id == job.id, AIJob.status.in_(PENDING_EXPERT_REVIEW)
+    ).values(status="专家已确认" if approved else "专家已驳回"))
+    if claim.rowcount != 1:
+        raise HTTPException(409, "该分析已处理")
+    job.result = {**job.result, "expert_review": {
+        "decision": body.decision, "comment": comment, "expert": user.name,
+        "reviewed_at": datetime.now().isoformat()
+    }}
+    job.steps = [*job.steps, "农业专家已确认并回传" if approved else "农业专家已驳回并回传"]
+    audit(db, user, "农业专家审核 AI 分析", {"job_id": job.id, "decision": body.decision})
+    db.commit()
+    return job_info(job)
 
 # 人工确认请求体
 class ConfirmInput(BaseModel):
@@ -1276,17 +1368,16 @@ def confirm(job_id: int, body: ConfirmInput, user=Depends(current_user), db: Ses
     # 仅经营主体可确认
     farmer_only(user)
     # 查询本组织任务并加行锁，防止重复确认
-    job = db.scalar(select(AIJob).where(AIJob.id == job_id, AIJob.org == user.org).with_for_update())
+    job = db.scalar(visible_ai_jobs(select(AIJob).where(AIJob.id == job_id), user).with_for_update())
     # 任务不存在返回 404
     if not job:
         # 提示不存在
         raise HTTPException(404, "建议不存在")
-    # 只有“待确认”任务可以确认
-    if job.status != "待确认":
+    if job.kind == "chat" or job.status != "专家已确认" or (job.kind == "diagnosis" and not job.result.get("plot_id")):
         # 已处理或无需确认
         raise HTTPException(409, "建议已处理或不需要确认")
     # 条件更新抢占任务，避免并发重复生成任务
-    claim = db.execute(update(AIJob).where(AIJob.id == job.id, AIJob.status == "待确认").values(status="已确认"))
+    claim = db.execute(update(AIJob).where(AIJob.id == job.id, AIJob.status == "专家已确认").values(status="已确认"))
     # 未抢占成功说明已被处理
     if claim.rowcount != 1:
         # 返回冲突
@@ -1347,7 +1438,7 @@ class UserInput(BaseModel):
     # 初始密码：至少 8 位
     password: str = Field(min_length=8, max_length=128)
     # 角色：三种固定角色
-    role: Literal["farmer", "regulator", "admin"]
+    role: Literal["farmer", "regulator", "admin", "expert"]
     # 所属组织
     org: str = Field(min_length=1, max_length=64)
     # 所属乡镇
@@ -1591,7 +1682,7 @@ def plot_flow(plot_id: int, user=Depends(current_user), db: Session = Depends(ge
     # 取联动记录
     rows = linked_records(land, user, db)
     # 取本组织全部 AI 任务（按新到旧）
-    analyses = db.scalars(scope(select(AIJob).order_by(AIJob.id.desc()), AIJob, user)).all()
+    analyses = db.scalars(visible_ai_jobs(select(AIJob).order_by(AIJob.id.desc()), user)).all()
     # 返回按模块分组的数据；环境只取最近 48 条，AI 只取该地块且最多 50 条
     return {"land": record_info(land), "growth": [record_info(r) for r in rows if r.module == "growth"], "environment": [record_info(r) for r in rows if r.module == "environment"][-48:], "tasks": [record_info(r) for r in rows if r.module == "tasks"], "jobs": [job_info(j) for j in analyses if j.result.get("plot_id") == land.id][:50]}
 
@@ -1611,13 +1702,13 @@ def reject_job(job_id: int, user=Depends(current_user), db: Session = Depends(ge
     # 仅经营主体可用
     farmer_only(user)
     # 查询本组织任务并加行锁
-    job = db.scalar(select(AIJob).where(AIJob.id == job_id, AIJob.org == user.org).with_for_update())
+    job = db.scalar(visible_ai_jobs(select(AIJob).where(AIJob.id == job_id), user).with_for_update())
     # 不存在返回 404
     if not job:
         # 提示不存在
         raise HTTPException(404, "建议不存在")
-    # 条件更新为“已驳回”，只有待确认任务能成功
-    claim = db.execute(update(AIJob).where(AIJob.id == job.id, AIJob.status == "待确认").values(status="已驳回"))
+    # 农户可以放弃执行专家确认过的建议。
+    claim = db.execute(update(AIJob).where(AIJob.id == job.id, AIJob.status == "专家已确认").values(status="已驳回"))
     # 未成功说明已处理
     if claim.rowcount != 1:
         # 返回冲突

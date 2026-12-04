@@ -250,11 +250,12 @@ def install(app, ns):
                 # 反馈事件使用更新时间，标题带上任务状态
                 events.append({'key':f'feedback-{r.id}','time':r.updated_at.isoformat(),'kind':'feedback','title':r.title+' · '+r.status,'status':r.status,'demo':r.demo,'detail':{'note':r.data.get('note')}})
         # 把 AI 分析任务也纳入时间轴
-        for j in db.scalars(scope(select(AIJob),AIJob,user)).all():
+        for j in db.scalars(ns['visible_ai_jobs'](select(AIJob), user)):
             # 只保留属于当前地块（及指定批次）的分析
             if j.result.get('plot_id')==plot_id and (not growth_id or j.result.get('growth_id')==growth_id):
                 # 追加 AI 事件：问题、状态、关联任务 ID 和回答
-                events.append({'key':f'ai-{j.id}','time':j.created_at.isoformat(),'kind':'ai','title':j.question,'status':j.status,'demo':land.demo,'detail':{'answer':j.result.get('answer'),'task_id':j.task_id}})
+                job = ns['job_info'](j)
+                events.append({'key':f'ai-{j.id}','time':j.created_at.isoformat(),'kind':'ai','title':j.question,'status':job['status'],'demo':land.demo,'detail':{'answer':job['result'].get('answer'),'expert_review':job['result'].get('expert_review'),'task_id':j.task_id}})
         # 按时间和事件键排序后返回
         return sorted(events,key=lambda x:(x['time'],x['key']))
 
@@ -462,10 +463,16 @@ def install(app, ns):
         modules=['tasks','alerts'] if user.role!='admin' else ['pesticides','dictionary']
         # 筛选待处理 / 进行中 / 待审核的记录
         pending=[{'key':f'{r.module}-{r.id}','title':r.title,'module':r.module,'status':r.status,'time':r.updated_at.isoformat()} for r in rows(db,user,modules) if r.status in ('待处理','进行中','待审核')]
-        # 经营主体额外把“待人工确认”的 AI 建议加入待办
-        if user.role=='farmer':
-            # AI 建议以问题作为标题，module 指向种植流程页
-            pending += [{'key':f'ai-{j.id}','title':j.question,'module':'planting-flow','status':'待人工确认','time':j.created_at.isoformat()} for j in db.scalars(select(AIJob).where(AIJob.org==user.org,AIJob.status=='待确认')).all()]
+        if user.role in ('farmer', 'regulator'):
+            reviews = select(AIJob).where(
+                AIJob.creator_id == user.id,
+                AIJob.status.in_((*ns['PENDING_EXPERT_REVIEW'], '专家已确认', '专家已驳回'))
+            ).order_by(AIJob.id.desc()).limit(50)
+            pending += [
+                {'key': f'ai-{job.id}', 'title': job.question, 'module': 'ai',
+                 'status': ns['job_info'](job)['status'], 'time': job.created_at.isoformat()}
+                for job in db.scalars(reviews)
+            ]
         # 按时间倒序返回
         return sorted(pending,key=lambda x:x['time'],reverse=True)
 

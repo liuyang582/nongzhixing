@@ -174,16 +174,12 @@ async def analyze(state: AIState):
 
 # 条件路由：判断分析完成后是否进入人工确认节点
 def needs_review(state: AIState):
-    # 未关联地块的照片诊断没有可安排巡检的对象，只作参考，不生成任务
-    if state.get("kind") == "diagnosis" and not any(isinstance(item, dict) and item.get("selected_land") for item in state.get("context") or []):
-        return "done"
-    # 诊断、农事、种植、行情等会影响生产的分析需要人工确认；普通问答直接结束
+    # 分析类结果交由专家审核，普通问答直接结束。
     return "review" if state.get("kind") in {"diagnosis", "farm", "planting", "market"} else "done"
 
 # 节点 3a：需要人工确认时，把任务标记为“待人工确认”
 async def review(state: AIState):
-    # 返回确认标记与步骤，前端据此显示“确认生成任务 / 驳回”按钮
-    return {"review": "待人工确认", "steps": state["steps"] + ["登记为待确认建议"]}
+    return {"review": "待人工确认", "steps": state["steps"] + ["提交农业专家审核"]}
 
 # 节点 3b：普通问答直接标记为“仅供参考”
 async def done(state: AIState):

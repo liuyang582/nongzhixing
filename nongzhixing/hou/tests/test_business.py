@@ -38,6 +38,17 @@ def login(c, username="farmer", password="demo123"):
     assert r.status_code == 200
     return {"Authorization":"Bearer " + r.json()["token"]}
 
+def expert_login(c, username="reviewer", district="示范乡镇"):
+    password = "review-pass-123"
+    response = c.post("/api/admin/users", headers=login(c, "admin"), json={
+        "username": username, "name": "测试农业专家", "password": password,
+        "role": "expert", "org": "农技服务站", "district": district
+    })
+    assert response.status_code == 200
+    response = c.post("/api/expert/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200
+    return {"Authorization": "Bearer " + response.json()["token"]}
+
 def another_farmer(c):
     admin=login(c,"admin")
     r=c.post("/api/admin/users",headers=admin,json={"username":"other","name":"其他农场","password":"testpass123","role":"farmer","org":"另一个农场","district":"其他乡镇"})
@@ -110,5 +121,9 @@ def test_ai_confirmation_once(client,monkeypatch):
     r=client.post('/api/ai/analyze',headers=h,json={'question':'如何检查湿度？','kind':'farm','crop':'番茄'})
     assert r.status_code==200
     job=r.json()['id']
+    assert r.json()['status'] == '待专家确认'
+    assert 'answer' not in r.json()['result']
+    assert client.post(f'/api/ai/jobs/{job}/confirm',headers=h,json={}).status_code==409
+    assert client.post(f'/api/expert/reviews/{job}',headers=expert_login(client),json={'decision':'approve','comment':'建议先核对设备读数。'}).status_code==200
     assert client.post(f'/api/ai/jobs/{job}/confirm',headers=h,json={}).status_code==200
     assert client.post(f'/api/ai/jobs/{job}/confirm',headers=h,json={}).status_code==409

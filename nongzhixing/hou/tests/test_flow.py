@@ -1,6 +1,6 @@
 import base64
 from fastapi import HTTPException
-from test_business import client, login, another_farmer
+from test_business import client, login, another_farmer, expert_login
 from app import main
 from app.core import settings
 
@@ -36,15 +36,42 @@ def analyze(c,h,land,growth):
 def test_complete_plot_flow(client,monkeypatch):
     h=login(client);land,growth,env=prepare(client,h);captured=[];enable(monkeypatch,captured)
     r=analyze(client,h,land,growth);assert r.status_code==200
-    job=r.json();assert job['status']=='待确认' and job['result']['photo_id']
-    assert {r['id'] for r in job['result']['records']}=={growth['id'],env['id']}
+    job=r.json();assert job['status']=='待专家确认' and job['result']['photo_id']
+    assert 'answer' not in job['result'] and 'observation' not in job['result']
+    cid = job['id']
+    path = f"/api/expert/reviews/{cid}"
+    expert = expert_login(client)
+    assert client.get('/api/expert/auth/me',headers=expert).json()['role']=='expert'
+    assert client.get('/api/files',headers=expert).status_code==403
+    assert client.get('/api/expert/reviews',headers=h).status_code==403
+    assert client.post('/api/auth/login',json={'username':'reviewer','password':'review-pass-123'}).status_code==403
+    queued = next(item for item in client.get('/api/expert/reviews',headers=expert).json() if item['id']==cid)
+    assert {r['id'] for r in queued['result']['records']}=={growth['id'],env['id']}
     assert captured[0]['crop']=='番茄' and captured[0]['image']==PHOTO
-    assert captured[0]['observation']==OBS and job['result']['observation']==OBS
-    assert job['result']['weather']['latitude']==30.27
+    assert captured[0]['observation']==OBS and queued['result']['observation']==OBS
+    assert queued['result']['weather']['latitude']==30.27
+    assert client.get(path+'/photo',headers=expert).content==base64.b64decode(PHOTO.split(',')[1])
     other=another_farmer(client)
+    outside=expert_login(client,'outside','其他乡镇')
+    approval={'decision':'approve','comment':'请现场核对叶背和根区。'}
+    assert client.get('/api/expert/reviews',headers=outside).json()==[]
+    assert client.get(path+'/photo',headers=outside).status_code==404
+    assert client.post(path,headers=outside,json=approval).status_code==404
     assert client.get(f"/api/plots/{land['id']}/flow",headers=other).status_code==404
     assert client.get(f"/api/files/{job['result']['photo_id']}",headers=other).status_code==404
     assert client.post(f"/api/ai/jobs/{job['id']}/confirm",headers=other,json={}).status_code==404
+    assert client.post(f"/api/ai/jobs/{cid}/confirm",headers=h,json={}).status_code==409
+    assert client.post(path,headers=h,json=approval).status_code==403
+    assert client.post(path,headers=expert,json={**approval,'comment':'   '}).status_code==422
+    assert client.post(path,headers=expert,json=approval).status_code==200
+    assert client.post(path,headers=expert,json=approval).status_code==409
+    assert client.get('/api/expert/reviews',headers=expert).json()==[]
+    read_path=f'/api/ai/jobs/{cid}'
+    assert client.get(read_path,headers=other).status_code==404
+    returned=client.get(read_path,headers=h).json()
+    assert returned['status']=='专家已确认' and returned['result']['answer']==queued['result']['answer']
+    assert returned['result']['expert_review']['comment']==approval['comment']
+    assert any(item['key']==f'ai-{cid}' and item['status']=='专家已确认' for item in client.get('/api/notifications',headers=h).json())
     confirmed=client.post(f"/api/ai/jobs/{job['id']}/confirm",headers=h,json={'title':'叶片现场巡检','assignee':'张师傅','date':'2026-10-02','note':'检查叶背和根区'});assert confirmed.status_code==200
     assert client.post(f"/api/ai/jobs/{job['id']}/confirm",headers=h,json={}).status_code==409
     flow=client.get(f"/api/plots/{land['id']}/flow",headers=h).json();task=flow['tasks'][0]
@@ -62,8 +89,15 @@ def test_plot_mismatch_and_rejection(client,monkeypatch):
     h=login(client);a,g,_=prepare(client,h,'地块甲');b,bg,_=prepare(client,h,'地块乙');captured=[];enable(monkeypatch,captured)
     assert analyze(client,h,a,bg).status_code==422
     r=analyze(client,h,a,g).json()
-    assert all(x['data']['plot_id']==a['id'] for x in r['result']['records'])
-    assert client.post(f"/api/ai/jobs/{r['id']}/reject",headers=h,json={}).status_code==200
+    assert client.post(f"/api/ai/jobs/{r['id']}/reject",headers=h,json={}).status_code==409
+    expert=expert_login(client)
+    queued=client.get('/api/expert/reviews',headers=expert).json()[0]
+    assert all(x['data']['plot_id']==a['id'] for x in queued['result']['records'])
+    rejected=client.post(f"/api/expert/reviews/{r['id']}",headers=expert,json={'decision':'reject','comment':'请补充清晰的叶背照片。'})
+    assert rejected.status_code==200
+    returned=client.get(f"/api/ai/jobs/{r['id']}",headers=h).json()
+    assert returned['status']=='专家已驳回' and 'answer' not in returned['result']
+    assert returned['result']['expert_review']['comment']=='请补充清晰的叶背照片。'
     assert client.post(f"/api/ai/jobs/{r['id']}/confirm",headers=h,json={}).status_code==409
     assert client.get(f"/api/plots/{a['id']}/flow",headers=h).json()['tasks']==[]
     assert client.post('/api/records/tasks',headers=h,json={'title':'伪造','data':{'type':'巡检','ai_job_id':r['id']}}).status_code==422
@@ -71,7 +105,7 @@ def test_plot_mismatch_and_rejection(client,monkeypatch):
 def test_weather_failure_preserved_and_invalid_image(client,monkeypatch):
     h=login(client);land,g,_=prepare(client,h);captured=[];enable(monkeypatch,captured,True)
     r=analyze(client,h,land,g);assert r.status_code==200
-    assert r.json()['result']['weather']['unavailable'] is True
+    assert client.get('/api/expert/reviews',headers=expert_login(client)).json()[0]['result']['weather']['unavailable'] is True
     assert client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'检查叶片','plot_id':land['id'],'growth_id':g['id'],'image':'data:image/png;base64,aGVsbG8='}).status_code==422
 
 def test_photo_diagnosis_without_plot(client,monkeypatch):
@@ -80,13 +114,16 @@ def test_photo_diagnosis_without_plot(client,monkeypatch):
     r=client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'叶片发黄是什么原因？','crop':'番茄','image':PHOTO})
     assert r.status_code==200
     job=r.json()
-    assert job['result']['observation']==OBS
+    assert job['status']=='待专家确认'
+    expert=expert_login(client)
+    assert client.get('/api/expert/reviews',headers=expert).json()[0]['result']['observation']==OBS
     assert captured[0]['observation']==OBS and captured[0]['image']==PHOTO
+    assert client.post(f"/api/expert/reviews/{job['id']}",headers=expert,json={'decision':'approve','comment':'先补充田间观察记录。'}).status_code==200
+    assert client.post(f"/api/ai/jobs/{job['id']}/confirm",headers=h,json={}).status_code==409
     assert client.post('/api/ai/analyze',headers=h,json={'kind':'diagnosis','question':'没有照片'}).status_code==422
 
-def test_diagnosis_review_requires_bound_plot():
-    # 未关联地块的照片诊断只作参考；关联地块后才进入人工确认
+def test_photo_diagnosis_enters_review_with_or_without_plot():
     from app.ai import needs_review
-    assert needs_review({'kind':'diagnosis','context':[]})=='done'
+    assert needs_review({'kind':'diagnosis','context':[]})=='review'
     assert needs_review({'kind':'diagnosis','context':[{'selected_land':{'id':1}}]})=='review'
     assert needs_review({'kind':'chat','context':[]})=='done'
