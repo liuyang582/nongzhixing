@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>传感器看板</title>
+  <style>
+    :root {
+      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      color: #182c27;
+      background: #f1f5f2;
+      --muted: #53665e;
+      --line: #dce7e0;
+      --green: #1b654e;
+      --teal: #216b70;
+      --orange: #a34f2c;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1100px, calc(100% - 56px)); margin: 48px auto; }
+
+    header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+      padding-bottom: 23px;
+      border-bottom: 1px solid #cbdad0;
+    }
+
+    .device { color: var(--muted); font-size: 13px; letter-spacing: .02em; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(28px, 4.5vw, 44px); font-weight: 700; letter-spacing: -.04em; margin-top: 4px; }
+    h2 { font-size: 18px; font-weight: 650; }
+    .footnote { color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: #5a4732;
+      background: #fff4e7;
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #a26321; }
+    .status[data-state="live"] { color: #15523b; background: #e0eee3; }
+    .status[data-state="live"]::before { background: #268354; }
+
+    .sensors { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .panel { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 24px; }
+    .panel-header, .chart-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .air-values { display: grid; grid-template-columns: 1fr 1fr; margin-top: 26px; }
+    .air-values > div + div { border-left: 1px solid var(--line); padding-left: 19px; }
+    .label { font-size: 13px; color: var(--muted); }
+
+    .reading {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      min-height: 56px;
+      margin-top: 4px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .number { font-size: clamp(28px, 4.9vw, 46px); font-weight: 650; letter-spacing: -.055em; }
+    .unit { font-size: 14px; color: var(--muted); }
+    .soil-values { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin-top: 26px; }
+    .calibration { border-left: 1px solid var(--line); padding-left: 16px; }
+    .calibration .value { display: block; font-size: 16px; font-weight: 600; margin-top: 7px; white-space: nowrap; }
+    .chart-header { align-items: flex-start; margin-bottom: 19px; }
+    .chart-header .footnote { margin-top: 3px; }
+    .switches { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: #f0f4f0; border-radius: 11px; }
+    .switches button {
+      font: inherit;
+      font-size: 13px;
+      color: #3f594f;
+      background: transparent;
+      border: 0;
+      border-radius: 7px;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+    .switches button[aria-pressed="true"] { color: #164f3b; background: #fff; box-shadow: 0 1px 3px #1a372214; }
+    .switches button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    .plot { position: relative; }
+    canvas { display: block; width: 100%; height: 238px; }
+    .empty {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 14px;
+      pointer-events: none;
+    }
+    .empty[hidden] { display: none; }
+    .chart-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    @media (max-width: 760px) {
+      main { width: calc(100% - 32px); margin: 26px auto; }
+      .sensors { grid-template-columns: 1fr; }
+      .panel { padding: 17px; }
+      .air-values, .soil-values { margin-top: 17px; }
+      .chart-header { flex-wrap: wrap; gap: 8px; }
+    }
+
+    @media (max-width: 380px) {
+      header { align-items: flex-start; }
+      .status { white-space: normal; padding: 5px 8px; }
+      .calibration { padding-left: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="device">ESP32-S3 <span aria-hidden="true">／</span> <span id="port">USB 串口</span></p>
+        <h1>传感器看板</h1>
+      </div>
+      <span class="status" id="status" role="status">等待开发板</span>
+    </header>
+
+    <div class="sensors">
+      <section class="panel" aria-labelledby="air-title">
+        <div class="panel-header">
+          <h2 id="air-title">空气温湿度</h2>
+          <span class="footnote">SHT31</span>
+        </div>
+        <div class="air-values">
+          <div>
+            <p class="label">空气温度</p>
+            <div class="reading"><output class="number" id="temperature">—</output><span class="unit">°C</span></div>
+          </div>
+          <div>
+            <p class="label">空气湿度</p>
+            <div class="reading"><output class="number" id="humidity">—</output><span class="unit">% RH</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="soil-title">
+        <div class="panel-header">
+          <h2 id="soil-title">土壤湿度</h2>
+          <span class="footnote">GPIO4</span>
+        </div>
+        <div class="soil-values">
+          <div>
+            <p class="label">探针电压<span id="soil-range" hidden> · 量程上限</span></p>
+            <div class="reading"><output class="number" id="soil-voltage">—</output><span class="unit">V</span></div>
+          </div>
+          <div class="calibration">
+            <p class="label">相对湿度</p>
+            <output class="value" id="soil-calibrated">待标定</output>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="chart-title">
+      <div class="chart-header">
+        <div>
+          <h2 id="chart-title">实时趋势</h2>
+          <p class="footnote">200 毫秒采样 · 最近 5 分钟</p>
+        </div>
+        <div class="switches" role="group" aria-label="图表指标">
+          <button type="button" data-series="temperature" aria-pressed="true">空气温度</button>
+          <button type="button" data-series="humidity" aria-pressed="false">空气湿度</button>
+          <button type="button" data-series="soil_voltage" aria-pressed="false">土壤读数</button>
+        </div>
+      </div>
+      <div class="plot">
+        <canvas id="chart" role="img" aria-label="空气温度时间趋势"></canvas>
+        <p class="empty" id="empty">收到数据后显示趋势</p>
+      </div>
+      <div class="chart-footer footnote">
+        <span id="timestamp">等待首笔采样</span>
+        <span id="points"></span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    "use strict";
+
+    const metrics = {
+      temperature: { label: "空气温度", unit: "°C", color: "#a34f2c", minSpan: 0.4, bounds: [-50, 70] },
+      humidity: { label: "空气湿度", unit: "% RH", color: "#216b70", minSpan: 1, bounds: [0, 100] },
+      soil_voltage: { label: "探针电压", unit: "V", color: "#1b654e", minSpan: 0.05, bounds: [0, 3.6] },
+      soil: { label: "相对土壤湿度", unit: "%", color: "#1b654e", minSpan: 1, bounds: [0, 100] },
+    };
+    const statuses = {
+      waiting: "等待开发板数据",
+      live: "实时采集中",
+      stale: "采样暂停 · 显示最后一笔",
+      unavailable: "串口暂不可用",
+      offline: "看板连接中断",
+    };
+    const canvas = document.getElementById("chart");
+    const context = canvas.getContext("2d");
+    const empty = document.getElementById("empty");
+    const buttons = [...document.querySelectorAll("[data-series]")];
+    const status = document.getElementById("status");
+    const port = document.getElementById("port");
+    const formatClock = new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    });
+    const formatSampleTime = new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: false,
+    });
+    let series = "temperature";
+    let samples = [];
+
+    function showStatus(state) {
+      status.dataset.state = state;
+      if (status.textContent !== statuses[state]) status.textContent = statuses[state];
+    }
+
+    function showLatest(sample) {
+      document.getElementById("temperature").textContent = sample?.temperature?.toFixed(2) ?? "—";
+      document.getElementById("humidity").textContent = sample?.humidity?.toFixed(2) ?? "—";
+      const voltage = sample?.soil_voltage;
+      document.getElementById("soil-voltage").textContent = voltage?.toFixed(3) ?? "—";
+      const range = document.getElementById("soil-range");
+      range.hidden = voltage == null || (sample.soil_raw !== 65535 && voltage < 3.1);
+      range.textContent = sample?.soil_raw === 65535 ? " · 量程上限" : " · 接近量程上限";
+      document.getElementById("soil-calibrated").textContent = sample?.soil == null
+        ? "待标定" : sample.soil.toFixed(1) + " %";
+      document.getElementById("timestamp").textContent = sample
+        ? "最近采样 " + formatSampleTime.format(sample.time) : "等待首笔采样";
+    }
+
+    function drawChart() {
+      // Use calibrated soil moisture once available; otherwise show the measured probe voltage.
+      const field = series === "soil_voltage" && samples.at(-1)?.soil != null ? "soil" : series;
+      const metric = metrics[field];
+      const points = samples.filter(sample => Number.isFinite(sample[field]));
+      canvas.setAttribute("aria-label", metric.label + "时间趋势，单位 " + metric.unit);
+      empty.hidden = points.length > 0;
+      document.getElementById("points").textContent = points.length ? points.length + " 笔" : "";
+
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (width === 0 || height === 0) return;
+      const scale = window.devicePixelRatio || 1;
+      const pixelWidth = Math.round(width * scale);
+      const pixelHeight = Math.round(height * scale);
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+      }
+      context.setTransform(scale, 0, 0, scale, 0, 0);
+      context.clearRect(0, 0, width, height);
+
+      const left = 61, right = width - 12, top = 28, bottom = height - 28;
+      context.font = '12px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+      context.fillStyle = "#53665e";
+      context.textAlign = "left";
+      context.fillText(metric.unit, left, 14);
+
+      const values = points.map(sample => sample[field]);
+      const min = points.length ? Math.min(...values) : 0;
+      const max = points.length ? Math.max(...values) : metric.minSpan;
+      const padding = Math.max((max - min) * 0.18, metric.minSpan / 2);
+      const low = Math.max(metric.bounds[0], min - padding);
+      const high = Math.min(metric.bounds[1], max + padding);
+      const axisDigits = field === "soil_voltage" ? 3 : field === "temperature" ? 2 : 1;
+      const toY = value => top + (high - value) / (high - low) * (bottom - top);
+
+      context.textAlign = "right";
+      context.textBaseline = "middle";
+      for (let index = 0; index <= 4; index++) {
+        const y = top + (bottom - top) * index / 4;
+        context.beginPath();
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.strokeStyle = "#e6ede8";
+        context.lineWidth = 1;
+        context.stroke();
+        if (points.length) {
+          const label = (high - (high - low) * index / 4).toFixed(axisDigits);
+          context.fillText(label, left - 8, y);
+        }
+      }
+      if (!points.length) return;
+
+      const end = samples.at(-1).time;
+      const start = Math.min(samples[0].time, end - 15_000);
+      const toX = time => left + (right - left) * (time - start) / (end - start);
+      const tickCount = width < 440 ? 2 : 4;
+      for (let index = 0; index <= tickCount; index++) {
+        const time = start + (end - start) * index / tickCount;
+        context.textAlign = index === 0 ? "left" : index === tickCount ? "right" : "center";
+        context.fillText(formatClock.format(time), toX(time), bottom + 16);
+      }
+
+      context.beginPath();
+      let previous = null;
+      for (const sample of samples) {
+        if (!Number.isFinite(sample[field])) {
+          previous = null;
+          continue;
+        }
+        const x = toX(sample.time);
+        const y = toY(sample[field]);
+        if (!previous || sample.time - previous.time > 15_000) context.moveTo(x, y);
+        else context.lineTo(x, y);
+        previous = sample;
+      }
+      context.lineWidth = 2;
+      context.lineJoin = "round";
+      context.strokeStyle = metric.color;
+      context.stroke();
+      const latest = points.at(-1);
+      context.beginPath();
+      context.arc(toX(latest.time), toY(latest[field]), 4, 0, 2 * Math.PI);
+      context.fillStyle = metric.color;
+      context.fill();
+    }
+
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        series = button.dataset.series;
+        for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
+        drawChart();
+      });
+    }
+
+    const events = new EventSource("/api/events");
+    let newStream = true;
+    events.onopen = () => { newStream = true; };
+    events.onmessage = ({ data }) => {
+      const snapshot = JSON.parse(data);
+      port.textContent = snapshot.port;
+      if (newStream) {
+        samples = snapshot.samples;
+        newStream = false;
+      } else {
+        samples.push(...snapshot.samples);
+      }
+      const cutoff = Date.now() - 300_000;
+      const firstCurrent = samples.findIndex(sample => sample.time >= cutoff);
+      if (firstCurrent === -1) samples = [];
+      else if (firstCurrent > 0) samples.splice(0, firstCurrent);
+      showStatus(snapshot.state);
+      showLatest(samples.at(-1));
+      drawChart();
+    };
+    events.onerror = () => showStatus("offline");
+    new ResizeObserver(drawChart).observe(canvas);
+  </script>
+</body>
+</html>
