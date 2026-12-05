@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     sms_max_attempts: int = 5
     # 传感器最小上报间隔（秒）：同一设备请求过于频繁时直接拒绝，防止刷库
     iot_min_interval_seconds: int = 1
+    # 本机启动脚本开启直连 USB 看板，云端仍使用登记设备上报。
+    iot_local_enabled: bool = False
     # 离线判定最短窗口（秒）：设备超过 max(采集周期×3, 该值) 未上报即视为离线
     iot_offline_seconds: int = 300
 

@@ -17,7 +17,9 @@ import time
 # 导入日期时间：计算在线窗口、记录最近上报时间
 from datetime import datetime
 # 导入 FastAPI 依赖、异常与请求头
+import httpx
 from fastapi import Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 # 导入 Pydantic：请求体模型与字段约束
 from pydantic import BaseModel, Field
 # 导入 SQLAlchemy 查询函数与会话类型
@@ -161,6 +163,24 @@ class IngestIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+async def local_sensor_events():
+    """Relay complete events from the single reader of the local USB port."""
+    url = "http://127.0.0.1:8765/api/events"
+    timeout = httpx.Timeout(8, connect=2)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            async with client.stream("GET", url) as upstream:
+                upstream.raise_for_status()
+                if not upstream.headers.get("content-type", "").startswith("text/event-stream"):
+                    yield 'data: {"state":"unavailable","samples":[]}\n\n'
+                    return
+                async for line in upstream.aiter_lines():
+                    if line.startswith(("data: ", ":")):
+                        yield line + "\n\n"
+    except httpx.HTTPError:
+        yield 'data: {"state":"unavailable","samples":[]}\n\n'
+
+
 # 安装函数：把设备管理与数据接入路由注册到 FastAPI 应用
 def install(app, ns):
     # 从 main.py 的全局命名空间取出公共依赖；cache 必须在使用时取，便于测试替换
@@ -178,6 +198,20 @@ def install(app, ns):
             raise HTTPException(403, "仅系统管理员可管理接入设备")
         # 返回管理员用户
         return user
+
+    @app.get("/api/iot/live")
+    def live_sensors(user=Depends(current), db: Session = Depends(get_db)):
+        if user.role != "farmer":
+            raise HTTPException(403, "仅经营主体可查看本机传感器")
+        if not settings.iot_local_enabled:
+            raise HTTPException(404, "本机 USB 实时采集未启用")
+        # The stream only relays device frames, so it needs no database connection.
+        db.close()
+        return StreamingResponse(
+            local_sensor_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # 登记设备：管理员选择地块后自动继承地块创建人作为数据归属主体
     @app.post("/api/admin/devices")

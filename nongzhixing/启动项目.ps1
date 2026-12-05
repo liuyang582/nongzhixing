@@ -45,6 +45,23 @@ $viteEntry = Join-Path $frontendRoot 'node_modules\vite\bin\vite.js'
 if (!(Test-Path -LiteralPath $viteEntry)) { throw '缺少前端依赖，请在 qian 目录执行 npm install。' }
 New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
 
+# 本机项目与独立看板共享 COM6 读取进程
+$env:IOT_LOCAL_ENABLED = 'true'
+if (!(Test-LocalPort 8765)) {
+    $sensorScript = Join-Path $projectRoot 'hardware/esp32_s3/sensor_dashboard.py'
+    if (Test-Path -LiteralPath $sensorScript) {
+        $sensorPython = @(Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+        foreach ($candidate in @($pythonExe) + $sensorPython) {
+            if ($candidate -like '*WindowsApps*') { continue }
+            & $candidate -B -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("serial") is None)'
+            if ($LASTEXITCODE -eq 0) {
+                Start-Process -FilePath $candidate -ArgumentList @('-B', ('"' + $sensorScript + '"'), '--no-browser') -WindowStyle Hidden | Out-Null
+                break
+            }
+        }
+    }
+}
+
 # 选择一个可用（或已被本项目占用）的后端端口，避免与其他项目冲突
 $backendPort = 0
 foreach ($candidate in 8000, 8001, 8002, 8003, 8004, 8010) {

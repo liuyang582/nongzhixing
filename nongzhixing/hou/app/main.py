@@ -845,13 +845,17 @@ def dashboard(user=Depends(current_user), db: Session = Depends(get_db)):
         # 管理员与普通角色看到同一份知识档案数量
         counts["knowledge"] = db.scalar(select(func.count(KnowledgeDoc.id)).where(KnowledgeDoc.status == "启用")) or 0
     # 按创建时间排序后取最近 48 条环境记录，用于画曲线
-    env = [record_info(r) for r in sorted(items, key=lambda r: r.created_at) if r.module == "environment"][-48:]
+    environment = sorted((r for r in items if r.module == "environment"), key=lambda r: r.created_at)
+    env = [record_info(r) for r in environment[-48:]]
+    sensor_environment = [
+        record_info(r) for r in environment if not r.demo and r.data.get("source") == "传感器"
+    ][-48:]
     # 非管理员才查询库存（管理员无经营隐私权限）
     stocks = db.scalars(scope(select(Stock), Stock, user)).all() if user.role != "admin" else []
     # 非管理员才查询订单
     orders = db.scalars(scope(select(Order), Order, user)).all() if user.role != "admin" else []
     # 返回看板数据：计数、演示占比、环境曲线、最近更新、可用库存、待出库与销售额
-    return {"counts": counts, "records": len(items), "demo_records": sum(r.demo for r in items), "environment": env, "recent": [record_info(r) for r in sorted(items, key=lambda r: r.updated_at, reverse=True)[:8]], "available_stock": float(sum(s.quantity-s.reserved for s in stocks)), "pending_orders": sum(o.status == "待出库" for o in orders), "sales": float(sum(o.quantity*o.price for o in orders if o.status == "已出库")), "users": db.scalar(select(func.count(User.id))) if user.role == "admin" else None}
+    return {"counts": counts, "records": len(items), "demo_records": sum(r.demo for r in items), "environment": env, "sensor_environment": sensor_environment, "recent": [record_info(r) for r in sorted(items, key=lambda r: r.updated_at, reverse=True)[:8]], "available_stock": float(sum(s.quantity-s.reserved for s in stocks)), "pending_orders": sum(o.status == "待出库" for o in orders), "sales": float(sum(o.quantity*o.price for o in orders if o.status == "已出库")), "users": db.scalar(select(func.count(User.id))) if user.role == "admin" else None}
 
 # 库存新增请求体
 class StockInput(BaseModel):
