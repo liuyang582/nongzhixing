@@ -39,4 +39,4 @@ python serial_ingest.py --port COM6 --upload --url http://127.0.0.1:8000 --once
 
 ## 公网实时上报
 
-双击「启动公网上报.cmd」后，采集程序与本地看板共享唯一的 COM6 读数入口，并通过 SSH 隧道向已绑定的地块上传实时数据。Windows 当前用户的配置保存在 LocalAppData 的 Nongzhixing/sensor-relay 目录，设备令牌使用 Windows DPAPI 加密。窗口关闭后停止上报。
+双击「启动公网上报.cmd」后，采集程序与本地看板共享唯一的 COM6 读数入口，并每 3 秒通过 SSH 隧道向已绑定的地块上传一笔最新读数。Windows 当前用户的配置保存在 LocalAppData 的 Nongzhixing/sensor-relay 目录，设备令牌使用 Windows DPAPI 加密。窗口关闭后停止上报。

@@ -15,6 +15,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
 
+UPLOAD_SECONDS = 3
 BROKER = "http://127.0.0.1:8765/"
 BROKER_ID = b"nongzhixing-sensor-dashboard"
 FIELDS = ("temperature", "humidity", "soil", "soil_voltage", "soil_raw")
@@ -111,7 +112,7 @@ def send_frames(port, token, tunnel):
                     if time.time_ns() // 1_000_000 - sample["time"] > 1500:
                         continue
                     now = time.monotonic()
-                    if now - last_sent < 0.15:
+                    if now - last_sent < UPLOAD_SECONDS:
                         continue
                     payload = {key: sample.get(key) for key in FIELDS}
                     if all(payload[key] is None for key in FIELDS if key != "soil_raw"):
