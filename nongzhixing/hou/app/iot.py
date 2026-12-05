@@ -18,15 +18,17 @@ import time
 from datetime import datetime
 # 导入 FastAPI 依赖、异常与请求头
 import httpx
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 # 导入 Pydantic：请求体模型与字段约束
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 # 导入 SQLAlchemy 查询函数与会话类型
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 # 导入设备模型、记录模型、用户模型与独立会话工厂
 from .core import Device, Record, User, SessionLocal, settings
+from .live_iot import LiveSample, cloud_sensor_events, publish
 
 # 日志器：设备离线巡检等后台任务的异常记录
 logger = logging.getLogger("nongzhixing.iot")
@@ -181,6 +183,31 @@ async def local_sensor_events():
         yield 'data: {"state":"unavailable","samples":[]}\n\n'
 
 
+def authenticated_device(db, token):
+    if not token:
+        raise HTTPException(401, "缺少设备令牌")
+    device = db.scalar(select(Device).where(Device.token_hash == token_hash(token)))
+    if not device:
+        raise HTTPException(401, "设备令牌无效")
+    if not device.enabled:
+        raise HTTPException(403, "设备已停用，请联系管理员")
+    return device
+
+
+def close_offline_alerts(db, device):
+    alerts = db.scalars(select(Record).where(
+        Record.module == "alerts", Record.org == device.org, Record.status != "已关闭"
+    ))
+    for alert in alerts:
+        if alert.data.get("device_id") == device.id and alert.data.get("type") == "设备离线":
+            alert.status = "已关闭"
+            alert.data = {
+                **alert.data,
+                "note": (alert.data.get("note") or "")
+                        + f"；{datetime.now():%Y-%m-%d %H:%M} 设备恢复上报，系统自动关闭。",
+            }
+
+
 # 安装函数：把设备管理与数据接入路由注册到 FastAPI 应用
 def install(app, ns):
     # 从 main.py 的全局命名空间取出公共依赖；cache 必须在使用时取，便于测试替换
@@ -203,15 +230,47 @@ def install(app, ns):
     def live_sensors(user=Depends(current), db: Session = Depends(get_db)):
         if user.role != "farmer":
             raise HTTPException(403, "仅经营主体可查看本机传感器")
-        if not settings.iot_local_enabled:
-            raise HTTPException(404, "本机 USB 实时采集未启用")
-        # The stream only relays device frames, so it needs no database connection.
+        if settings.iot_local_enabled:
+            events = local_sensor_events()
+        else:
+            devices = db.execute(select(Device.id, Device.device_no, Record.title)
+                .join(Record, Record.id == Device.plot_id)
+                .where(Device.owner_id == user.id, Device.enabled.is_(True),
+                       Record.creator_id == user.id, Record.module == "lands")).all()
+            if not devices:
+                raise HTTPException(404, "当前账号未绑定传感器")
+            events = cloud_sensor_events(ns["cache"], devices)
         db.close()
         return StreamingResponse(
-            local_sensor_events(),
+            events,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/api/iot/telemetry", status_code=204)
+    async def upload_live_sample(body: LiveSample,
+                                 x_device_token: str = Header(default="", alias="X-Device-Token"),
+                                 db: Session = Depends(get_db)):
+        device = authenticated_device(db, x_device_token)
+        owner = db.get(User, device.owner_id)
+        if not owner or not owner.active:
+            raise HTTPException(403, "设备所属账号已停用")
+        plot = db.get(Record, device.plot_id)
+        if not plot or plot.module != "lands" or plot.creator_id != owner.id:
+            raise HTTPException(409, "设备未绑定有效地块")
+        try:
+            accepted = await publish(ns["cache"], device.id, body)
+        except RedisError as error:
+            raise HTTPException(503, "实时采集服务暂不可用") from error
+        if not accepted:
+            raise HTTPException(429, "实时上报过于频繁")
+        now = datetime.now()
+        if device.last_seen is None or (now - device.last_seen).total_seconds() >= 10:
+            if not is_online(device):
+                close_offline_alerts(db, device)
+            device.last_seen = now
+            db.commit()
+        return Response(status_code=204)
 
     # 登记设备：管理员选择地块后自动继承地块创建人作为数据归属主体
     @app.post("/api/admin/devices")
@@ -304,16 +363,7 @@ def install(app, ns):
     @app.post("/api/iot/ingest")
     async def ingest(body: IngestIn, x_device_token: str = Header(default="", alias="X-Device-Token"),
                      db: Session = Depends(get_db)):
-        # 缺少令牌直接拒绝，不进入数据库查询
-        if not x_device_token:
-            raise HTTPException(401, "缺少设备令牌")
-        # 按哈希查设备；任何异常都统一提示，避免枚举设备编号
-        device = db.scalar(select(Device).where(Device.token_hash == token_hash(x_device_token)))
-        if not device:
-            raise HTTPException(401, "设备令牌无效")
-        # 停用设备不再接收数据
-        if not device.enabled:
-            raise HTTPException(403, "设备已停用，请联系管理员")
+        device = authenticated_device(db, x_device_token)
         # 最小上报间隔限流；Redis 故障时放行，优先保证数据不丢
         interval = max(settings.iot_min_interval_seconds, 1)
         try:
@@ -368,16 +418,7 @@ def install(app, ns):
         # 刷新设备最近上报时间与设备时间戳
         device.last_seen = datetime.now()
         device.last_ts = ts
-        # 设备恢复上报时，自动关闭该设备未关闭的离线告警，形成闭环
-        for alert in db.scalars(select(Record).where(Record.module == "alerts",
-                                                    Record.org == device.org,
-                                                    Record.status != "已关闭")).all():
-            if alert.data.get("device_id") == device.id and alert.data.get("type") == "设备离线":
-                # JSON 字段整体赋新字典，确保 SQLAlchemy 检测到变更
-                alert.status = "已关闭"
-                alert.data = {**alert.data,
-                              "note": (alert.data.get("note") or "")
-                                      + f"；{datetime.now():%Y-%m-%d %H:%M} 设备恢复上报，系统自动关闭。"}
+        close_offline_alerts(db, device)
         # 审计记录实际写入人：设备所属账号
         audit(db, owner, "传感器数据接入", {"device_id": device.id, "device_no": device.device_no,
                                            "record_id": record.id, "ts": ts})

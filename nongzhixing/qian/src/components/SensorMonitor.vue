@@ -14,7 +14,7 @@ type Reading = {
 }
 type BridgeState = 'live' | 'waiting' | 'unavailable' | 'stale'
 type SensorState = BridgeState | 'connecting' | 'history'
-type SensorEvent = { state: BridgeState; port?: string; samples: Reading[] }
+type SensorEvent = { state: BridgeState; port?: string; plot?: string; samples: Reading[] }
 
 const props = defineProps<{ history: RecordRow[] }>()
 const HISTORY_MS = 300_000
@@ -31,6 +31,7 @@ const statuses: Record<SensorState, string> = {
 }
 const state = ref<SensorState>('connecting')
 const port = ref('')
+const plot = ref('')
 const series = ref<'air' | 'soil'>('air')
 const latestLive = shallowRef<Reading>()
 const liveTrend = shallowRef<Reading[]>([])
@@ -66,6 +67,7 @@ const latestLabel = computed(() => {
 function receive(event: SensorEvent, first: boolean) {
   state.value = event.state
   if (event.port) port.value = event.port
+  if (event.plot) plot.value = event.plot
   const sample = event.samples.at(-1)
   if (!sample) return
 
@@ -185,6 +187,7 @@ const option = computed<EChartsOption>(() => {
       <div>
         <h2 id="sensor-monitor-title">环境监测趋势</h2>
         <p class="muted">
+          <template v-if="plot">{{ plot }} · </template>
           <template v-if="port">{{ port }} · </template>
           <time v-if="latest" :datetime="new Date(latest.time).toISOString()">{{ latestLabel }}</time>
           <span v-else>{{ latestLabel }}</span>
