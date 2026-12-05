@@ -1,6 +1,8 @@
 """Forward measured COM6 frames to Nongzhixing through an SSH tunnel."""
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import http.client
 import json
 import os
@@ -20,23 +22,34 @@ OPENER = build_opener(ProxyHandler({}))
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+class DataBlob(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.c_void_p)]
+
+
+def dpapi(data, protect):
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    operation = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    operation.argtypes = (
+        ctypes.POINTER(DataBlob), ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DataBlob),
+    )
+    operation.restype = wintypes.BOOL
+    buffer = ctypes.create_string_buffer(data)
+    source = DataBlob(len(data), ctypes.cast(buffer, ctypes.c_void_p))
+    result = DataBlob()
+    if not operation(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        kernel32.LocalFree(result.data)
+
+
 def read_token(token_file):
-    # The token is encrypted for this Windows user, outside the project.
-    command = (
-        "$ErrorActionPreference='Stop';"
-        "$protected=ConvertTo-SecureString ([Console]::In.ReadToEnd().Trim());"
-        "[Console]::Write([System.Net.NetworkCredential]::new('', $protected).Password)"
-    )
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        input=token_file.read_text(encoding="ascii"),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=8,
-        creationflags=HIDDEN,
-    )
-    return result.stdout.strip()
+    return dpapi(token_file.read_bytes(), protect=False).decode("ascii")
 
 
 def wait_for(url, process=None):
@@ -131,7 +144,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=config_dir / "config.json")
     args = parser.parse_args()
-    tunnel = None
     try:
         config = json.loads(args.config.read_text(encoding="utf-8-sig"))
         identity = Path(config["ssh_identity"]).expanduser()
@@ -139,20 +151,28 @@ def main():
         if not token.startswith("nxd_"):
             raise ValueError("设备令牌无效")
         port = config.get("forward_port", 18765)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("隧道端口无效")
         broker = open_broker()
         if wait_for(BROKER + "health", broker) != BROKER_ID:
             raise ValueError("本机串口看板无响应")
-        tunnel = open_tunnel(config["ssh_host"], config["ssh_user"], identity, port)
-        wait_for(f"http://127.0.0.1:{port}/api/health", tunnel)
-        send_frames(port, token, tunnel)
+        while True:
+            tunnel = open_tunnel(config["ssh_host"], config["ssh_user"], identity, port)
+            try:
+                wait_for(f"http://127.0.0.1:{port}/api/health", tunnel)
+                send_frames(port, token, tunnel)
+            except OSError as error:
+                print(f"正在恢复 SSH 隧道：{error}", flush=True)
+            finally:
+                if tunnel.poll() is None:
+                    tunnel.terminate()
+                    tunnel.wait(timeout=5)
+            time.sleep(3)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"无法运行公网上报：{error}", file=sys.stderr, flush=True)
         return 1
     except KeyboardInterrupt:
         return 0
-    finally:
-        if tunnel is not None and tunnel.poll() is None:
-            tunnel.terminate()
 
 
 if __name__ == "__main__":
